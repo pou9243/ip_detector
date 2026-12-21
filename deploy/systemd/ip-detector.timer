@@ -1,0 +1,11 @@
+[Unit]
+Description=Run ip-detector periodically (rootless user timer)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=10min
+RandomizedDelaySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

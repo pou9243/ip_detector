@@ -1,0 +1,17 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.venv/
+
+# Real runtime configuration and state (may contain secrets or real host IP)
+config.toml
+*.state.json
+state.json
+.env
+.env.*
+*.env

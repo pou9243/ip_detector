@@ -20,7 +20,23 @@
 ---
 
 ## [Project Status: Agent proposes updates upon milestone completion]
-- **Selected Tech Stack:** TBD
-- **Core Directory Structure:** TBD
-- **Verification / Test Command:** TBD
-- **Known Caveats / Design Decisions:** TBD
+- **Selected Tech Stack:**
+  - **Runtime:** Python 3.12 (standard library only: `urllib.request`, `ipaddress`, `smtplib`, `tomllib`, `json`, `argparse`)
+  - **Testing:** `pytest` (`python3.12 -m pytest`)
+  - **IP Detection:** IPv4-only multi-provider HTTPS echo with sequential fallback and strict global IPv4 validation
+  - **Notification:** Pluggable `Notifier` interface with Email/SMTP (`STARTTLS`/`SMTPS`) as primary channel and `DryRunNotifier` for safe testing
+  - **Scheduling & State:** Rootless `systemd --user` timer + oneshot service (no `sudo`); atomic JSON state file (`0600`) under `~/.local/state/ip-detector/`
+- **Core Directory Structure:**
+  - `src/ip_detector/` — core package (`cli.py`, `config.py`, `detector.py`, `state.py`, `service.py`, `notifiers/`)
+  - `tests/` — offline `pytest` unit and CLI `--dry-run` tests
+  - `deploy/systemd/` — rootless `systemd --user` unit templates (`ip-detector.service`, `ip-detector.timer`)
+  - `config.example.toml` — sample TOML configuration without secrets (real config and state files are gitignored)
+- **Verification / Test Command:**
+  - Offline test suite: `PYTHONPATH=src python3.12 -m pytest -v`
+  - Offline CLI dry-run: `PYTHONPATH=src python3.12 -m ip_detector --dry-run --mock-ip 203.0.113.10 --mock-prev-ip 198.51.100.5`
+- **Known Caveats / Design Decisions:**
+  - **IPv4-only scope:** Use IPv4-specific HTTPS endpoints to avoid dual-stack/Happy Eyeballs false-positive alerts.
+  - **First-run behavior:** Send an initial notification on the very first run (no existing state file), persisting state only after notification succeeds.
+  - **Failure & retry semantics:** Transient IP lookup failures must not overwrite state or trigger alerts; failed notifications keep the previous IP so the next timer run retries automatically.
+  - **Rootless operation & SMTP:** Runs without `sudo` via `systemd --user` (user should enable linger via `loginctl enable-linger` for headless persistence); use SMTP port 587 (`STARTTLS`) or 465 (`SMTPS`) since residential ISPs often block port 25; enforce `0600` permissions on config/state files.
+  - **Dry-run mock IPs:** `--mock-ip` explicitly allows RFC 5737 TEST-NET IPv4 addresses (which Python's `ipaddress.is_global` marks `False`), while normal mode strictly requires globally routable IPv4 addresses.

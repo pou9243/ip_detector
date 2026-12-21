@@ -1,0 +1,33 @@
+# Sample configuration for ip-detector.
+# Copy to ~/.config/ip-detector/config.toml with chmod 600 and fill in real values.
+# Never commit real credentials or private host IPs to version control.
+
+[detector]
+# IPv4-only HTTPS echo endpoints queried sequentially with fallback.
+providers = [
+    "https://api.ipify.org",
+    "https://checkip.amazonaws.com",
+    "https://ipv4.icanhazip.com",
+]
+timeout_seconds = 5.0
+
+[state]
+# Path to the atomic JSON state file (0600 permissions enforced).
+path = "~/.local/state/ip-detector/state.json"
+
+[notifier]
+# Active notification backend: "smtp" or "dry_run".
+backend = "smtp"
+
+[notifier.smtp]
+host = "smtp.example.com"
+port = 587
+# Security mode: "starttls" (port 587) or "smtps" (port 465).
+security = "starttls"
+timeout_seconds = 15.0
+username = "alerts@example.com"
+# Prefer providing the password via environment variable (e.g., IP_DETECTOR_SMTP_PASSWORD).
+password_env = "IP_DETECTOR_SMTP_PASSWORD"
+from_addr = "alerts@example.com"
+to_addrs = ["admin@example.com"]
+subject_prefix = "[ip-detector]"

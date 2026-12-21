@@ -1,0 +1,14 @@
+[Unit]
+Description=Check public IPv4 address and notify administrator on change
+
+[Service]
+Type=oneshot
+# Adjust PYTHONPATH and paths to match your local checkout location.
+Environment=PYTHONPATH=%h/antigravity/ip_detector/src
+EnvironmentFile=-%h/.config/ip-detector/secrets.env
+ExecStart=/usr/bin/python3.12 -m ip_detector --config %h/.config/ip-detector/config.toml
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
