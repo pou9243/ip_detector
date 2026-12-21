@@ -15,7 +15,7 @@
 5. **Communication Language Policy:**
    - Agents MUST communicate with the user in the language used by the user. All code, comments, documentation, and commit messages MUST be written in English.
 6. **Branch Isolation Policy:**
-   - Agents MUST NOT directly modify, commit to, or push to the main branch. All modifications and changes MUST be performed exclusively on the branch active in the current conversation session.
+   - Agents MUST NOT directly modify, commit to, or push to the main / master branch. All modifications and changes MUST be performed exclusively on the branch active in the current conversation session.
 
 ---
 
