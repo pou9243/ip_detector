@@ -7,14 +7,14 @@
 ## 2. Current Milestone (`v0.1.0` — Initial IPv4 Detection & Email/SMTP Notification) [Locked Until Milestone Completion: Agents MUST NOT Modify Milestone Goals]
 > **Scope Lock Policy:** Agents MUST NOT modify, weaken, or remove the goals or completion criteria of any active or planned milestone below prior to milestone completion without explicit user approval. Agents may only update task checkboxes upon verified completion.
 
-- **Current Release Baseline:** None (`M1`–`M5` completed; 502 offline unit tests verified with `pytest` and independent `reviewer` approval).
-- **Active Milestone:** `M6` — Core Change-Detection & Retry Orchestration.
+- **Current Release Baseline:** None (`M1`–`M6` completed; 560 offline unit tests verified with `pytest` and independent `reviewer` approval).
+- **Active Milestone:** `M7` — CLI Entrypoint, Safe Dry-Run Injection, Stream Separation & Exit Codes.
 
 ### Planned Milestones (`v0.1.0`)
 
 #### M6: Core Change-Detection & Retry Orchestration
-- [ ] Implement `IpMonitorService.run_once()` in `src/ip_detector/service.py` covering: first run (`previous_ip is None` -> notify -> persist -> `CheckResult(changed=True, notified=True)`), unchanged IP (no notify -> no state overwrite -> `CheckResult(changed=False, notified=False)`), changed IP (notify -> persist -> `CheckResult(changed=True, notified=True)`), lookup failure (`IpDetectionError`, no notify, state preserved), notification failure (`NotificationError`, state preserved so next run automatically retries), and `hostname` control-character sanitization.
-- [ ] Add offline unit tests in `tests/test_service.py` covering every state transition, `CheckResult` field values, `hostname` sanitization, and failure/retry invariant.
+- [x] Implement `IpMonitorService.run_once()` in `src/ip_detector/service.py` covering: first run (`previous_ip is None` -> notify -> persist -> `CheckResult(changed=True, notified=True)`), unchanged IP (no notify -> no state overwrite -> `CheckResult(changed=False, notified=False)`), changed IP (notify -> persist -> `CheckResult(changed=True, notified=True)`), lookup failure (`IpDetectionError`, no notify, state preserved), notification failure (`NotificationError`, state preserved so next run automatically retries), and `hostname` control-character sanitization.
+- [x] Add offline unit tests in `tests/test_service.py` covering every state transition, `CheckResult` field values, `hostname` sanitization, and failure/retry invariant.
 - **Completion Criteria:** All service orchestration unit tests pass offline with independent `reviewer` approval.
 
 #### M7: CLI Entrypoint, Safe Dry-Run Injection, Stream Separation & Exit Codes
