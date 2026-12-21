@@ -8,8 +8,9 @@ import contextlib
 from ipaddress import IPv4Address
 import os
 import sys
-from typing import Final, NoReturn, TextIO
+from typing import NoReturn, TextIO
 
+from ip_detector._validation import UNICODE_LINE_SEPARATORS as _UNICODE_LINE_SEPARATORS
 from ip_detector.config import DEFAULT_CONFIG_PATH, AppConfig, default_config, load_config
 from ip_detector.detector import (
     HttpsEchoIpProvider,
@@ -26,8 +27,6 @@ from ip_detector.exceptions import (
 from ip_detector.notifiers import DryRunNotifier, SmtpNotifier
 from ip_detector.service import CheckResult, IpMonitorService
 from ip_detector.state import InMemoryStateStore, JsonFileStateStore, ReadOnlyStateStore
-
-_UNICODE_LINE_SEPARATORS: Final[frozenset[str]] = frozenset({"\u2028", "\u2029"})
 
 
 class _CliUsageError(Exception):
@@ -339,6 +338,11 @@ def main(
         if type(exc.code) is int:
             return exc.code
         return EXIT_USAGE_ERROR
+    except (OSError, ValueError) as exc:
+        _safe_write_err(
+            err_stream, f"[ERR] Unexpected error ({type(exc).__name__}).\n"
+        )
+        return exit_code_for(exc)
 
     try:
         mock_ip, mock_prev_ip = _validate_mock_args(args)

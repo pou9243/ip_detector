@@ -17,6 +17,10 @@ import urllib.parse
 import urllib.request
 
 from ip_detector import __version__
+from ip_detector._validation import (
+    errno_suffix as _errno_suffix,
+    has_control_or_line_sep as _has_control_or_line_sep,
+)
 from ip_detector.exceptions import IpDetectionError
 
 MAX_RESPONSE_BYTES: Final[int] = 256
@@ -33,7 +37,6 @@ TEST_NET_NETWORKS: Final[tuple[IPv4Network, ...]] = (
     IPv4Network("203.0.113.0/24"),
 )
 
-_UNICODE_LINE_SEPARATORS: Final[frozenset[str]] = frozenset({"\u2028", "\u2029"})
 _HTTP_REDIRECT_CODES: Final[frozenset[int]] = frozenset(range(300, 400))
 _HTTP_ASCII_WHITESPACE: Final[str] = " \t\r\n"
 
@@ -55,14 +58,6 @@ class IpProvider(Protocol):
     def fetch_ip(self) -> IPv4Address:
         """Return the detected IPv4 address or raise an error on failure."""
         ...
-
-
-def _has_control_or_line_sep(value: str) -> bool:
-    """Return True if value contains ASCII control chars or Unicode line separators."""
-    return any(
-        ord(ch) < 0x20 or ord(ch) == 0x7F or ch in _UNICODE_LINE_SEPARATORS
-        for ch in value
-    )
 
 
 def _safe_ascii(text: str, *, max_len: int = MAX_WARNING_DETAIL_CHARS) -> str:
@@ -240,10 +235,14 @@ class _IPv4HTTPSConnection(http.client.HTTPSConnection):
                 candidate.connect(sockaddr)
                 sock = candidate
                 break
-            except OSError as exc:
-                last_error = exc
+            except BaseException as exc:
                 if candidate is not None:
-                    candidate.close()
+                    with contextlib.suppress(OSError):
+                        candidate.close()
+                if isinstance(exc, OSError):
+                    last_error = exc
+                    continue
+                raise
 
         if sock is None:
             if last_error is not None:
@@ -468,7 +467,8 @@ class HttpsEchoIpProvider:
     def _emit_warning(self, sanitized_url: str, reason: str) -> None:
         stream = self._warn_stream if self._warn_stream is not None else sys.stderr
         safe_reason = _safe_ascii(reason)
-        stream.write(f"[WARN] IP provider {sanitized_url} failed: {safe_reason}\n")
+        with contextlib.suppress(OSError, ValueError):
+            stream.write(f"[WARN] IP provider {sanitized_url} failed: {safe_reason}\n")
 
     def _get_opener(self) -> UrlOpener:
         if self._opener is not None:
@@ -520,16 +520,23 @@ class HttpsEchoIpProvider:
                 else:
                     reason = f"HTTP error ({_safe_ascii(str(exc.code))})."
             except urllib.error.URLError as exc:
-                detail = _safe_ascii(str(exc.reason))
-                reason = f"Network error: {detail}" if detail else "Network error."
+                reason_obj = exc.reason
+                if isinstance(reason_obj, OSError):
+                    reason = (
+                        f"Network error: {type(reason_obj).__name__}"
+                        f"{_errno_suffix(reason_obj)}"
+                    )
+                elif isinstance(reason_obj, (str, bytes, bytearray)):
+                    reason = "Network error: URL error."
+                else:
+                    reason = f"Network error: {type(reason_obj).__name__}"
             except IpDetectionError as exc:
                 reason = _safe_ascii(str(exc))
             except http.client.HTTPException as exc:
-                detail = _safe_ascii(f"{type(exc).__name__}: {exc}")
-                reason = f"HTTP protocol error: {detail}"
+                reason = f"HTTP protocol error: {type(exc).__name__}"
             except (OSError, ValueError) as exc:
-                detail = _safe_ascii(f"{type(exc).__name__}: {exc}")
-                reason = f"Request error: {detail}"
+                suffix = _errno_suffix(exc) if isinstance(exc, OSError) else ""
+                reason = f"Request error: {type(exc).__name__}{suffix}"
 
             self._emit_warning(display_url, reason)
             failures.append(f"{display_url}: {reason}")

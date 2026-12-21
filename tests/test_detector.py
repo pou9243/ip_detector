@@ -29,6 +29,17 @@ from ip_detector.detector import (
 from ip_detector.exceptions import IpDetectionError
 
 
+@pytest.fixture(autouse=True)
+def _forbid_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Block accidental real network/DNS access unless explicitly overridden."""
+
+    def _blocked(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("Real network calls are forbidden in unit tests.")
+
+    monkeypatch.setattr(socket, "create_connection", _blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", _blocked)
+
+
 class _FakeResponse:
     """Minimal HTTP response double supporting close tracking and bounded reads."""
 
@@ -600,7 +611,105 @@ def test_https_echo_provider_default_warn_stream_uses_stderr(
         provider.fetch_ip()
     captured = capsys.readouterr()
     assert captured.out == ""
+    assert "[WARN]" in captured.err
+    assert "URL error." in captured.err
     _assert_all_warnings_printable_ascii(captured.err)
+
+
+@pytest.mark.parametrize("err", [OSError(32, "Broken pipe"), ValueError("closed")])
+def test_https_echo_provider_ignores_broken_warn_stream(err: Exception) -> None:
+    class _BrokenWarnStream:
+        def write(self, _data: str) -> int:
+            raise err
+
+    fallback_opener = _FakeOpener(
+        [urllib.error.URLError("down"), _FakeResponse(b"8.8.4.4\n")]
+    )
+    provider = HttpsEchoIpProvider(
+        ("https://a.example/ip", "https://b.example/ip"),
+        opener=fallback_opener,
+        warn_stream=_BrokenWarnStream(),  # type: ignore[arg-type]
+    )
+    assert provider.fetch_ip() == IPv4Address("8.8.4.4")
+
+    fail_opener = _FakeOpener([urllib.error.URLError("down")])
+    fail_provider = HttpsEchoIpProvider(
+        ("https://a.example/ip",),
+        opener=fail_opener,
+        warn_stream=_BrokenWarnStream(),  # type: ignore[arg-type]
+    )
+    with pytest.raises(IpDetectionError, match="All IP providers failed"):
+        fail_provider.fetch_ip()
+
+
+def test_https_echo_provider_redacts_exception_payloads_and_urls() -> None:
+    warn_buf = io.StringIO()
+    opener = _FakeOpener(
+        [
+            http.client.BadStatusLine("203.0.113.10\n"),
+            urllib.error.URLError("https://p.example/ip?tok=secret-str"),
+            urllib.error.URLError(b"https://p.example/ip?tok=secret-bytes"),
+            urllib.error.URLError(OSError(111, "refused tok=secret-oserr")),
+            OSError(101, "unreachable tok=secret-reqoserr"),
+            ValueError("https://p.example/ip?tok=secret-val"),
+        ]
+    )
+    provider = HttpsEchoIpProvider(
+        tuple(f"https://p{i}.example/ip" for i in range(6)),
+        opener=opener,
+        warn_stream=warn_buf,
+    )
+    with pytest.raises(IpDetectionError) as exc_info:
+        provider.fetch_ip()
+
+    warnings = warn_buf.getvalue()
+    err_msg = str(exc_info.value)
+    _assert_all_warnings_printable_ascii(warnings)
+    for leaked in (
+        "203.0.113.10",
+        "tok=secret-str",
+        "tok=secret-bytes",
+        "tok=secret-oserr",
+        "tok=secret-reqoserr",
+        "tok=secret-val",
+        "p.example",
+    ):
+        assert leaked not in warnings
+        assert leaked not in err_msg
+
+    assert "HTTP protocol error: BadStatusLine" in warnings
+    assert "Network error: URL error." in warnings
+    assert "Network error: ConnectionRefusedError (errno 111)" in warnings
+    assert "Request error: OSError (errno 101)" in warnings
+    assert "Request error: ValueError" in warnings
+
+
+def test_ipv4_https_connection_closes_candidate_on_non_oserror() -> None:
+    created: list[_FakeSocket] = []
+
+    class _BadTimeoutSocket(_FakeSocket):
+        def settimeout(self, timeout: float | None) -> None:
+            raise ValueError("bad timeout value")
+
+    def fake_socket(family: int, socktype: int, proto: int) -> socket.socket:
+        sock = _BadTimeoutSocket(family, socktype, proto)
+        created.append(sock)
+        return sock  # type: ignore[return-value]
+
+    conn = _IPv4HTTPSConnection(
+        "echo.example",
+        443,
+        timeout=3.5,
+        context=_FakeSSLContext(),  # type: ignore[arg-type]
+        getaddrinfo=lambda h, p, f, t: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", p))
+        ],
+        socket_factory=fake_socket,
+    )
+    with pytest.raises(ValueError, match="bad timeout value"):
+        conn.connect()
+    assert len(created) == 1
+    assert created[0].closed is True
 
 
 @pytest.mark.parametrize(

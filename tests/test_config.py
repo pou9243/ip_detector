@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import socket
 
 import pytest
 
@@ -40,6 +41,15 @@ from ip_detector.exceptions import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEST_ENV_VAR = "IP_DETECTOR_TEST_SMTP_PASS"
 TEST_SECRET = "s3cr3t-fake-smtp-password"
+
+
+@pytest.fixture(autouse=True)
+def _forbid_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _blocked(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("Real network calls are forbidden in unit tests.")
+
+    monkeypatch.setattr(socket, "create_connection", _blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", _blocked)
 
 
 def _write_config(
@@ -415,13 +425,45 @@ def test_oversized_invalid_utf8_and_malformed_toml_rejected(
     with pytest.raises(ConfigError, match="maximum allowed size"):
         load_config(big)
 
-    bad_utf8 = _write_config(tmp_path, b"\xff\xfe\x00", mode=0o600, name="utf8.toml")
-    with pytest.raises(ConfigError, match="UTF-8"):
+    bad_utf8 = _write_config(
+        tmp_path,
+        b'password = "inline-secret-utf8"\n\xff\xfe\x00',
+        mode=0o600,
+        name="utf8.toml",
+    )
+    with pytest.raises(ConfigError, match="UTF-8") as utf8_exc:
         load_config(bad_utf8)
+    assert utf8_exc.value.__cause__ is None
+    assert utf8_exc.value.__suppress_context__ is True
+    assert "inline-secret-utf8" not in str(utf8_exc.value)
+    _assert_ascii(str(utf8_exc.value))
 
-    bad_toml = _write_config(tmp_path, "[notifier\nbackend = ", mode=0o600, name="bad.toml")
-    with pytest.raises(ConfigError, match="TOML syntax"):
+    bad_toml = _write_config(
+        tmp_path,
+        '[notifier]\npassword = "inline-secret-toml\n',
+        mode=0o600,
+        name="bad.toml",
+    )
+    with pytest.raises(ConfigError, match="Invalid TOML syntax") as toml_exc:
         load_config(bad_toml)
+    assert toml_exc.value.__cause__ is None
+    assert toml_exc.value.__suppress_context__ is True
+    assert "inline-secret-toml" not in str(toml_exc.value)
+    assert "line 2" in str(toml_exc.value)
+    _assert_ascii(str(toml_exc.value))
+
+    dup_toml = _write_config(
+        tmp_path,
+        '[notifier]\n"inline-secret-dup" = 1\n"inline-secret-dup" = 2\n',
+        mode=0o600,
+        name="dup.toml",
+    )
+    with pytest.raises(ConfigError, match="Invalid TOML syntax") as dup_exc:
+        load_config(dup_toml)
+    assert dup_exc.value.__cause__ is None
+    assert dup_exc.value.__suppress_context__ is True
+    assert "inline-secret-dup" not in str(dup_exc.value)
+    _assert_ascii(str(dup_exc.value))
 
 
 # ---------------------------------------------------------------------------
@@ -553,6 +595,7 @@ def test_invalid_timeout_values_rejected(
         '[""]',
         '["http://api.ipify.org"]',
         '["https:///ip"]',
+        '["https://example.com:0"]',
         '["https://example.com:99999"]',
         '["https://example.com:abc"]',
         '["https://[invalid/"]',
@@ -587,12 +630,30 @@ def test_invalid_detector_providers_rejected(
         '"/tmp/bad\\nstate.json"',
         '"/tmp/bad\\u2028state.json"',
         '"/tmp/bad\\u2029state.json"',
+        '"/tmp/state-dir/"',
+        '"/"',
+        '"."',
+        '".."',
+        '"/tmp/."',
+        '"/tmp/.."',
     ],
 )
 def test_invalid_state_path_rejected(tmp_path: Path, state_path_toml: str) -> None:
     cfg_path = _write_config(
         tmp_path,
         f'[state]\npath = {state_path_toml}\n[notifier]\nbackend = "dry_run"\n',
+    )
+    with pytest.raises(ConfigError, match=r"\[state\]\.path"):
+        load_config(cfg_path)
+
+
+def test_state_path_expanded_control_chars_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", f"{tmp_path}/bad\u2028home")
+    cfg_path = _write_config(
+        tmp_path,
+        '[state]\npath = "~/state.json"\n[notifier]\nbackend = "dry_run"\n',
     )
     with pytest.raises(ConfigError, match=r"\[state\]\.path"):
         load_config(cfg_path)
@@ -750,6 +811,10 @@ def test_password_control_chars_rejected_without_leaking_secret(
         '"admin@example.com\\u007f"',
         '"admin@example.com\\u2028"',
         '"admin@example.com\\u2029"',
+        '"admin(comment)@example.com"',
+        '"group:admin@example.com"',
+        '"adm\u00e9n@example.com"',
+        '"admin@ex\u00e9mple.com"',
     ],
 )
 def test_invalid_email_addresses_rejected(
@@ -776,6 +841,25 @@ def test_invalid_email_addresses_rejected(
         load_config(to_cfg)
     assert "to_addrs[0]" in str(to_exc.value)
     _assert_ascii(str(to_exc.value))
+
+
+def test_apostrophe_email_address_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(TEST_ENV_VAR, TEST_SECRET)
+    cfg_path = _write_config(
+        tmp_path,
+        _smtp_toml(
+            smtp_overrides={
+                "from_addr": '"o\'brien@example.com"',
+                "to_addrs": '["o\'brien@example.com"]',
+            }
+        ),
+    )
+    cfg = load_config(cfg_path)
+    assert cfg.notifier.smtp is not None
+    assert cfg.notifier.smtp.from_addr == "o'brien@example.com"
+    assert cfg.notifier.smtp.to_addrs == ("o'brien@example.com",)
 
 
 @pytest.mark.parametrize("bad_to_addrs", ['"admin@example.com"', "[]"])
@@ -814,6 +898,7 @@ def test_to_addrs_must_be_non_empty_list(
         ("subject_prefix", '"[ip]\\u007f"'),
         ("subject_prefix", '"[ip]\\u2028"'),
         ("subject_prefix", '"[ip]\\u2029"'),
+        ("subject_prefix", '"[ip-\u4e2d]"'),
         ("subject_prefix", "123"),
     ],
 )
@@ -840,3 +925,99 @@ def test_invalid_notifier_backend_rejected(
     cfg_path = _write_config(tmp_path, f"[notifier]\nbackend = {bad_backend}\n")
     with pytest.raises(ConfigError, match="backend"):
         load_config(cfg_path)
+
+
+# ---------------------------------------------------------------------------
+# Audit regressions: warn_stream, control paths, recursion, ownership
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("err", [OSError(32, "Broken pipe"), ValueError("closed")])
+@pytest.mark.parametrize("env_state", ["unset", "empty"])
+def test_warn_stream_errors_suppressed_during_dry_run_config_load(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    err: Exception,
+    env_state: str,
+) -> None:
+    class _BrokenStream:
+        def write(self, _data: str) -> int:
+            raise err
+
+    if env_state == "unset":
+        monkeypatch.delenv(TEST_ENV_VAR, raising=False)
+    else:
+        monkeypatch.setenv(TEST_ENV_VAR, "")
+    cfg_path = _write_config(tmp_path, _smtp_toml())
+    cfg = load_config(
+        cfg_path, require_secrets=False, warn_stream=_BrokenStream()  # type: ignore[arg-type]
+    )
+    assert cfg.notifier.smtp is not None
+    assert cfg.notifier.smtp.password == ""
+
+
+@pytest.mark.parametrize("bad_char", ["\n", "\u2028", "\u2029", "\x1b"])
+def test_config_path_control_chars_and_non_ascii_hint_sanitized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_char: str
+) -> None:
+    with pytest.raises(ConfigError) as raw_exc:
+        load_config(f"{tmp_path}/bad{bad_char}cfg.toml")
+    _assert_ascii(str(raw_exc.value))
+
+    monkeypatch.setenv("HOME", f"{tmp_path}/bad{bad_char}home")
+    with pytest.raises(ConfigError) as exp_exc:
+        load_config("~/config.toml")
+    _assert_ascii(str(exp_exc.value))
+
+
+def test_non_ascii_config_path_uses_safe_chmod_hint(tmp_path: Path) -> None:
+    cfg_path = _write_config(
+        tmp_path,
+        '[notifier]\nbackend = "dry_run"\n',
+        mode=0o644,
+        name="caf\u00e9.toml",
+    )
+    with pytest.raises(ConfigError) as exc_info:
+        load_config(cfg_path)
+    msg = str(exc_info.value)
+    _assert_ascii(msg)
+    assert "chmod 600 <path>" in msg
+
+
+def test_config_close_oserror_suppressed_and_recursion_error_wrapped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_path = _write_config(tmp_path, '[notifier]\nbackend = "dry_run"\n', mode=0o644)
+    real_close = os.close
+
+    def _failing_close(fd: int) -> None:
+        real_close(fd)
+        raise OSError(5, "simulated close failure")
+
+    monkeypatch.setattr(config.os, "close", _failing_close)
+    with pytest.raises(ConfigError, match="Insecure permissions"):
+        load_config(cfg_path)
+
+    valid_cfg = _write_config(
+        tmp_path, '[notifier]\nbackend = "dry_run"\n', mode=0o600, name="ok.toml"
+    )
+    monkeypatch.setattr(config.os, "close", real_close)
+
+    def _recurse(_text: str) -> dict[str, object]:
+        raise RecursionError("deeply nested")
+
+    monkeypatch.setattr(config.tomllib, "loads", _recurse)
+    with pytest.raises(ConfigError, match="recursion limit") as rec_exc:
+        load_config(valid_cfg)
+    assert rec_exc.value.__cause__ is None
+    _assert_ascii(str(rec_exc.value))
+
+
+def test_config_file_wrong_owner_uid_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_path = _write_config(tmp_path, '[notifier]\nbackend = "dry_run"\n')
+    monkeypatch.setattr(config.os, "geteuid", lambda: os.getuid() + 1000)
+    with pytest.raises(ConfigError, match="owned by current user") as exc_info:
+        load_config(cfg_path)
+    _assert_ascii(str(exc_info.value))

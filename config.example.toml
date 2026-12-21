@@ -1,5 +1,6 @@
 # Sample configuration for ip-detector.
-# Copy to ~/.config/ip-detector/config.toml with chmod 600 and fill in real values.
+# Copy to ~/.config/ip-detector/config.toml, restrict permissions (chmod 600),
+# and replace placeholder values with your real settings.
 # Never commit real credentials or private host IPs to version control.
 
 [detector]
@@ -9,10 +10,11 @@ providers = [
     "https://checkip.amazonaws.com",
     "https://ipv4.icanhazip.com",
 ]
+# Per-request timeout in seconds (allowed range: 0.5 to 60.0).
 timeout_seconds = 5.0
 
 [state]
-# Path to the atomic JSON state file (0600 permissions enforced).
+# Path to the atomic JSON state file (0700 parent dir and 0600 file enforced).
 path = "~/.local/state/ip-detector/state.json"
 
 [notifier]
@@ -21,13 +23,18 @@ backend = "smtp"
 
 [notifier.smtp]
 host = "smtp.example.com"
+# Use port 587 with "starttls" or port 465 with "smtps".
+# Port 25 is commonly blocked by residential ISPs; plaintext SMTP is unsupported.
 port = 587
-# Security mode: "starttls" (port 587) or "smtps" (port 465).
 security = "starttls"
+# SMTP connection/operation timeout in seconds (allowed range: 0.5 to 60.0).
 timeout_seconds = 15.0
 username = "alerts@example.com"
-# Prefer providing the password via environment variable (e.g., IP_DETECTOR_SMTP_PASSWORD).
+# Configure exactly one of "password_env" (recommended) or "password".
+# With systemd --user, store IP_DETECTOR_SMTP_PASSWORD in a 0600
+# ~/.config/ip-detector/secrets.env file loaded via EnvironmentFile.
 password_env = "IP_DETECTOR_SMTP_PASSWORD"
+# Bare local@domain email addresses only (no display names or angle brackets).
 from_addr = "alerts@example.com"
 to_addrs = ["admin@example.com"]
 subject_prefix = "[ip-detector]"

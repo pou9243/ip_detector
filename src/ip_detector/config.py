@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import math
 import os
 import re
-import shlex
 import stat
 import sys
 import tomllib
@@ -15,6 +15,14 @@ from pathlib import Path
 from typing import Any, Final, TextIO
 from urllib.parse import urlsplit
 
+from ip_detector._validation import (
+    FORBIDDEN_PASSWORD_CHARS as _FORBIDDEN_PASSWORD_CHARS,
+    chmod_hint as _chmod_hint,
+    errno_suffix as _errno_suffix,
+    has_control_or_line_sep as _has_control_or_line_sep,
+    is_valid_email_addr as _is_valid_email_addr,
+    safe_label as _safe_label,
+)
 from ip_detector.exceptions import ConfigError
 
 DEFAULT_CONFIG_PATH: Final[Path] = Path("~/.config/ip-detector/config.toml")
@@ -60,10 +68,10 @@ ALLOWED_SMTP_KEYS: Final[frozenset[str]] = frozenset(
 ALLOWED_NOTIFIER_BACKENDS: Final[frozenset[str]] = frozenset({"smtp", "dry_run"})
 ALLOWED_SMTP_SECURITY: Final[frozenset[str]] = frozenset({"starttls", "smtps"})
 
-_UNICODE_LINE_SEPARATORS: Final[frozenset[str]] = frozenset({"\u2028", "\u2029"})
-_FORBIDDEN_EMAIL_CHARS: Final[frozenset[str]] = frozenset({",", "<", ">", ";", '"', "\\"})
-_FORBIDDEN_PASSWORD_CHARS: Final[frozenset[str]] = frozenset({"\r", "\n", "\x00"})
 _ENV_VAR_NAME_RE: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
+_TOML_LOCATION_RE: Final[re.Pattern[str]] = re.compile(
+    r"\(at (?:line (\d+), column (\d+)|end of document)\)\Z"
+)
 
 
 @dataclass(frozen=True)
@@ -122,19 +130,18 @@ def default_config() -> AppConfig:
     )
 
 
-def _has_control_or_line_sep(value: str) -> bool:
-    """Return True if value contains ASCII control chars or Unicode line separators."""
-    return any(
-        ord(ch) < 0x20 or ord(ch) == 0x7F or ch in _UNICODE_LINE_SEPARATORS
-        for ch in value
-    )
-
-
-def _safe_label(text: str) -> str:
-    """Return text directly if printable ASCII, otherwise escape via ascii()."""
-    if text.isascii() and text.isprintable():
-        return text
-    return ascii(text)
+def _format_toml_location(exc: tomllib.TOMLDecodeError) -> str:
+    """Extract only safe parser line/column metadata from TOMLDecodeError."""
+    lineno = getattr(exc, "lineno", None)
+    colno = getattr(exc, "colno", None)
+    if type(lineno) is int and type(colno) is int:
+        return f" (line {lineno}, column {colno})"
+    match = _TOML_LOCATION_RE.search(str(exc))
+    if match is None:
+        return ""
+    if match.group(1) is not None and match.group(2) is not None:
+        return f" (line {match.group(1)}, column {match.group(2)})"
+    return " (at end of document)"
 
 
 def _reject_unknown_keys(
@@ -209,84 +216,85 @@ def _validate_provider_url(value: Any, *, index: int) -> str:
         raise ConfigError(f"{field_name} must include a non-empty hostname.")
     if parsed.username is not None or parsed.password is not None:
         raise ConfigError(f"{field_name} must not contain URL userinfo credentials.")
+    if port is not None and not (MIN_PORT <= port <= MAX_PORT):
+        raise ConfigError(f"{field_name} has an invalid port.")
     return value
 
 
 def _validate_email_addr(value: Any, *, field_name: str) -> str:
-    """Validate a bare local@domain email address without display names or controls."""
-    message = (
-        f"{field_name} must be a bare local@domain email address "
-        "without whitespace or control characters."
-    )
-    if (
-        not isinstance(value, str)
-        or not value
-        or _has_control_or_line_sep(value)
-        or any(ch.isspace() for ch in value)
-        or any(ch in _FORBIDDEN_EMAIL_CHARS for ch in value)
-    ):
-        raise ConfigError(message)
-    parts = value.split("@")
-    if len(parts) != 2:
-        raise ConfigError(message)
-    local, domain = parts
-    if (
-        not local
-        or not domain
-        or "." not in domain
-        or domain.startswith(".")
-        or domain.endswith(".")
-        or ".." in domain
-    ):
-        raise ConfigError(message)
+    """Validate a bare ASCII local@domain email address without display names or controls."""
+    if not _is_valid_email_addr(value):
+        raise ConfigError(
+            f"{field_name} must be a bare ASCII local@domain email address "
+            "without whitespace or control characters."
+        )
     return value
 
 
 def _read_config_bytes(path: Path | str) -> tuple[Path, bytes]:
-    """Open a config file safely without following symlinks and verify mode 0600."""
+    """Open a config file safely without following symlinks and verify ownership/0600."""
+    if not isinstance(path, (Path, str)):
+        raise ConfigError("Config file path must be a string or Path.")
+    raw_path = str(path)
+    if _has_control_or_line_sep(raw_path):
+        raise ConfigError(
+            "Config file path contains forbidden control characters: "
+            f"{_safe_label(raw_path)}"
+        )
     try:
-        expanded_path = Path(path).expanduser()
+        expanded_path = Path(raw_path).expanduser()
     except (RuntimeError, ValueError) as exc:
         raise ConfigError("Invalid config file path.") from exc
+
+    expanded_str = str(expanded_path)
+    if _has_control_or_line_sep(expanded_str):
+        raise ConfigError(
+            "Expanded config file path contains forbidden control characters: "
+            f"{_safe_label(expanded_str)}"
+        )
+    label = _safe_label(expanded_str)
 
     # Do not call .resolve() before O_NOFOLLOW; it would follow symlinks.
     flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(expanded_path, flags)
     except FileNotFoundError as exc:
-        raise ConfigError(f"Config file not found: {expanded_path}") from exc
+        raise ConfigError(f"Config file not found: {label}") from exc
     except IsADirectoryError as exc:
         raise ConfigError(
-            f"Config path is a directory, not a regular file: {expanded_path}"
+            f"Config path is a directory, not a regular file: {label}"
         ) from exc
     except PermissionError as exc:
         raise ConfigError(
-            f"Permission denied reading config file: {expanded_path}"
+            f"Permission denied reading config file: {label}"
         ) from exc
     except ValueError as exc:
         raise ConfigError("Invalid config file path.") from exc
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise ConfigError(
-                f"Config file must not be a symlink: {expanded_path}"
+                f"Config file must not be a symlink: {label}"
             ) from exc
         raise ConfigError(
-            f"Failed to open config file: {expanded_path}"
-            + (f" (errno {exc.errno})" if exc.errno is not None else "")
+            f"Failed to open config file: {label}{_errno_suffix(exc)}"
         ) from exc
 
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ConfigError(
-                f"Config path must be a regular file: {expanded_path}"
+                f"Config path must be a regular file: {label}"
+            )
+        expected_uid = os.geteuid()
+        if st.st_uid != expected_uid:
+            raise ConfigError(
+                f"Config file must be owned by current user (uid {expected_uid}): {label}"
             )
         mode = stat.S_IMODE(st.st_mode)
         if (mode & 0o077) != 0:
-            quoted = shlex.quote(str(expanded_path))
             raise ConfigError(
-                f"Insecure permissions ({mode:04o}) on config file {expanded_path}; "
-                f"run: chmod 600 {quoted}"
+                f"Insecure permissions ({mode:04o}) on config file {label}; "
+                f"run: {_chmod_hint(expanded_path, '600')}"
             )
         handle = os.fdopen(fd, "rb")
         fd = -1
@@ -296,17 +304,17 @@ def _read_config_bytes(path: Path | str) -> tuple[Path, bytes]:
         raise
     except OSError as exc:
         raise ConfigError(
-            f"Failed to read config file: {expanded_path}"
-            + (f" (errno {exc.errno})" if exc.errno is not None else "")
+            f"Failed to read config file: {label}{_errno_suffix(exc)}"
         ) from exc
     finally:
         if fd >= 0:
-            os.close(fd)
+            with contextlib.suppress(OSError):
+                os.close(fd)
 
     if len(raw) > MAX_CONFIG_BYTES:
         raise ConfigError(
             f"Config file exceeds maximum allowed size ({MAX_CONFIG_BYTES} bytes): "
-            f"{expanded_path}"
+            f"{label}"
         )
     return expanded_path, raw
 
@@ -358,10 +366,24 @@ def _parse_state(raw: dict[str, Any]) -> StateConfig:
         raise ConfigError(
             "[state].path must be a non-empty string without control characters."
         )
+    if raw_path.endswith(os.sep) or (
+        os.altsep is not None and raw_path.endswith(os.altsep)
+    ):
+        raise ConfigError("[state].path must name a file, not a directory.")
     try:
         state_path = Path(raw_path).expanduser()
     except (RuntimeError, ValueError) as exc:
         raise ConfigError("[state].path is not a valid file path.") from exc
+    if _has_control_or_line_sep(str(state_path)):
+        raise ConfigError(
+            "[state].path must not expand to a path with control characters."
+        )
+    if (
+        not state_path.name
+        or state_path.name in {".", ".."}
+        or os.path.basename(raw_path) in {".", ".."}
+    ):
+        raise ConfigError("[state].path must name a file, not a directory.")
     return StateConfig(path=state_path)
 
 
@@ -398,10 +420,11 @@ def _resolve_smtp_password(
                     "[notifier.smtp].password_env is not set."
                 )
             stream = sys.stderr if warn_stream is None else warn_stream
-            stream.write(
-                f"[WARN] Environment variable {env_name} is not set; "
-                "using empty SMTP password placeholder for dry-run.\n"
-            )
+            with contextlib.suppress(OSError, ValueError):
+                stream.write(
+                    f"[WARN] Environment variable {env_name} is not set; "
+                    "using empty SMTP password placeholder for dry-run.\n"
+                )
             return ""
         if env_value == "":
             if require_secrets:
@@ -410,10 +433,11 @@ def _resolve_smtp_password(
                     "[notifier.smtp].password_env is empty."
                 )
             stream = sys.stderr if warn_stream is None else warn_stream
-            stream.write(
-                f"[WARN] Environment variable {env_name} is empty; "
-                "using empty SMTP password placeholder for dry-run.\n"
-            )
+            with contextlib.suppress(OSError, ValueError):
+                stream.write(
+                    f"[WARN] Environment variable {env_name} is empty; "
+                    "using empty SMTP password placeholder for dry-run.\n"
+                )
             return ""
         if any(ch in _FORBIDDEN_PASSWORD_CHARS for ch in env_value):
             raise ConfigError(
@@ -517,9 +541,13 @@ def _parse_smtp(
     subject_prefix = DEFAULT_SUBJECT_PREFIX
     if "subject_prefix" in table:
         raw_prefix = table["subject_prefix"]
-        if not isinstance(raw_prefix, str) or _has_control_or_line_sep(raw_prefix):
+        if (
+            not isinstance(raw_prefix, str)
+            or not raw_prefix.isascii()
+            or _has_control_or_line_sep(raw_prefix)
+        ):
             raise ConfigError(
-                "[notifier.smtp].subject_prefix must be a single-line string "
+                "[notifier.smtp].subject_prefix must be a single-line ASCII string "
                 "without control characters."
             )
         subject_prefix = raw_prefix
@@ -598,19 +626,25 @@ def load_config(
             values, or missing required secrets when ``require_secrets=True``.
     """
     expanded_path, raw_bytes = _read_config_bytes(path)
+    label = _safe_label(str(expanded_path))
     try:
         text = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError as exc:
+    except UnicodeDecodeError:
         raise ConfigError(
-            f"Config file is not valid UTF-8: {expanded_path}"
-        ) from exc
+            f"Config file is not valid UTF-8: {label}"
+        ) from None
 
     try:
         parsed = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
+        location = _format_toml_location(exc)
         raise ConfigError(
-            f"Invalid TOML syntax in {expanded_path}: {_safe_label(str(exc))}"
-        ) from exc
+            f"Invalid TOML syntax in {label}{location}."
+        ) from None
+    except RecursionError:
+        raise ConfigError(
+            f"Config file nesting exceeds recursion limit: {label}"
+        ) from None
 
     _reject_unknown_keys(parsed, ALLOWED_TOP_LEVEL_SECTIONS, "top-level config")
 

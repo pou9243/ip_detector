@@ -1223,6 +1223,93 @@ def test_non_ascii_and_crlf_sanitization_and_broken_stderr(
     assert code == EXIT_USAGE_ERROR
 
 
+def test_broken_stderr_warn_streams_and_help_broken_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import urllib.error
+
+    # Broken stderr during dry-run config warning (unset password_env) -> Exit 0.
+    cfg_path = _write_config(
+        tmp_path / "broken_warn.toml", _smtp_config_toml(tmp_path / "state.json")
+    )
+    out_buf = io.StringIO()
+    code = cli.main(
+        ["--dry-run", "--config", str(cfg_path), "--mock-ip", "203.0.113.10"],
+        stdout=out_buf,
+        stderr=_BrokenErrStream(),
+    )
+    assert code == EXIT_OK
+    assert "[DRY-RUN] INITIAL" in out_buf.getvalue()
+
+    def _fallback_provider(*_args: Any, warn_stream: Any = None, **_kw: Any) -> Any:
+        class _GlobalResp:
+            status = 200
+
+            def read(self, _n: int = -1) -> bytes:
+                return b"8.8.8.8\n"
+
+            def close(self) -> None:
+                pass
+
+        class _SeqOpener:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def open(self, _req: Any, timeout: float = 0.0) -> Any:
+                self.calls += 1
+                if self.calls == 1:
+                    raise urllib.error.URLError("down")
+                return _GlobalResp()
+
+        return HttpsEchoIpProvider(
+            ("https://p1.example/ip", "https://p2.example/ip"),
+            opener=_SeqOpener(),
+            warn_stream=warn_stream,
+        )
+
+    monkeypatch.setattr(cli, "HttpsEchoIpProvider", _fallback_provider)
+    out_buf = io.StringIO()
+    code = cli.main(
+        ["--dry-run", "--config", str(cfg_path)],
+        stdout=out_buf,
+        stderr=_BrokenErrStream(),
+    )
+    assert code == EXIT_OK
+    assert "8.8.8.8" in out_buf.getvalue()
+
+    def _all_fail_provider(*_args: Any, warn_stream: Any = None, **_kw: Any) -> Any:
+        class _FailOpener:
+            def open(self, _req: Any, timeout: float = 0.0) -> Any:
+                raise urllib.error.URLError("down")
+
+        return HttpsEchoIpProvider(
+            ("https://p1.example/ip", "https://p2.example/ip"),
+            opener=_FailOpener(),
+            warn_stream=warn_stream,
+        )
+
+    monkeypatch.setattr(cli, "HttpsEchoIpProvider", _all_fail_provider)
+    code = cli.main(
+        ["--dry-run", "--config", str(cfg_path)],
+        stdout=io.StringIO(),
+        stderr=_BrokenErrStream(),
+    )
+    assert code == EXIT_IP_DETECTION_ERROR
+
+    # Broken/closed stdout during --help returns Exit 1 cleanly.
+    err_buf = io.StringIO()
+    code = cli.main(["--help"], stdout=_BrokenOutStream(), stderr=err_buf)
+    assert code == EXIT_RUNTIME_ERROR
+    assert "[ERR] Unexpected error (OSError)." in err_buf.getvalue()
+
+    closed_out = io.StringIO()
+    closed_out.close()
+    err_buf = io.StringIO()
+    code = cli.main(["--help"], stdout=closed_out, stderr=err_buf)
+    assert code == EXIT_RUNTIME_ERROR
+    assert "[ERR] Unexpected error (ValueError)." in err_buf.getvalue()
+
+
 def test_config_warn_stream_does_not_write_global_stderr(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

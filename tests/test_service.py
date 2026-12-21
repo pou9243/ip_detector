@@ -47,6 +47,7 @@ def _forbid_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("Real network calls are forbidden in unit tests.")
 
     monkeypatch.setattr(socket, "create_connection", _blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", _blocked)
 
 
 class _NullOffsetTz(tzinfo):

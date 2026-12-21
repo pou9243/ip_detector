@@ -41,8 +41,12 @@ class DryRunNotifier:
         )
         try:
             target.write(line)
-        except OSError as exc:
-            detail = f" (errno {exc.errno})" if exc.errno is not None else ""
+        except (OSError, ValueError) as exc:
+            detail = (
+                f" (errno {exc.errno})"
+                if isinstance(exc, OSError) and exc.errno is not None
+                else ""
+            )
             raise NotificationError(
                 f"Failed to write dry-run notification output{detail}."
             ) from None

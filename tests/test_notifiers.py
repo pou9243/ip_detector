@@ -33,6 +33,7 @@ def _forbid_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError("Real network calls are forbidden in unit tests.")
 
     monkeypatch.setattr(socket, "create_connection", _blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", _blocked)
 
 
 def _make_config(**overrides: Any) -> SmtpConfig:
@@ -268,10 +269,14 @@ def test_dry_run_notifier_rejects_invalid_event(bad_event: Any) -> None:
 
 @pytest.mark.parametrize(
     "write_error",
-    [OSError(28, "No space left on device"), OSError("broken pipe")],
+    [
+        OSError(28, "No space left on device"),
+        OSError("broken pipe"),
+        ValueError("I/O operation on closed file."),
+    ],
 )
 def test_dry_run_notifier_wraps_stream_oserror_without_recording_event(
-    write_error: OSError,
+    write_error: Exception,
 ) -> None:
     class _FailingStream:
         def write(self, _data: str) -> int:
@@ -538,9 +543,16 @@ def test_smtp_notifier_accepts_none_and_empty_dict_and_rejects_partial_refusal(
         {"from_addr": "alerts@example..com"},
         {"from_addr": "alerts@@example.com"},
         {"from_addr": "alerts @example.com"},
+        {"from_addr": "alerts(comment)@example.com"},
+        {"from_addr": "group:alerts@example.com"},
+        {"from_addr": "al\u00e9rts@example.com"},
+        {"from_addr": "alerts@ex\u00e9mple.com"},
         {"to_addrs": ()},
         {"to_addrs": "admin@example.com"},
         {"to_addrs": ("ok@example.com", "Bad <bad@example.com>")},
+        {"to_addrs": ("ok@example.com", "bad(c)@example.com")},
+        {"to_addrs": ("ok@example.com", "grp:bad@example.com")},
+        {"to_addrs": ("ok@example.com", "b\u00e9d@example.com")},
     ],
 )
 def test_smtp_notifier_rejects_invalid_config_without_network(
@@ -557,6 +569,23 @@ def test_smtp_notifier_rejects_invalid_config_without_network(
     assert recorder.calls == []
     if isinstance(cfg.password, str) and cfg.password:
         assert cfg.password not in str(exc_info.value)
+
+
+def test_smtp_notifier_accepts_apostrophe_in_local_part(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorder = _FakeSmtpRecorder()
+    _patch_smtp(monkeypatch, recorder)
+    monkeypatch.setattr(ssl, "create_default_context", lambda: object())
+
+    cfg = _make_config(
+        from_addr="o'brien@example.com",
+        to_addrs=("d'angelo@example.com",),
+    )
+    SmtpNotifier(cfg).notify(_make_event())
+    assert len(recorder.messages) == 1
+    assert recorder.messages[0]["From"] == "o'brien@example.com"
+    assert recorder.messages[0]["To"] == "d'angelo@example.com"
 
 
 def test_smtp_notifier_rejects_non_config_and_invalid_event(
@@ -590,6 +619,7 @@ def test_smtp_notifier_rejects_non_config_and_invalid_event(
         (TimeoutError("timed out"), "TimeoutError"),
         (OSError(111, "Connection refused"), "ConnectionRefusedError"),
         (OSError("network unreachable"), "OSError"),
+        (EOFError("unexpected EOF"), "EOFError"),
         (ValueError("bad parameter"), "ValueError"),
     ],
 )
@@ -653,13 +683,20 @@ def test_smtp_config_repr_redacts_password() -> None:
     "bytes_repr",
     "bytes_quote_switched",
     "auth_login_b64",
+    "auth_login_b64_unpadded",
     "auth_plain_b64",
+    "auth_plain_b64_unpadded",
 ])
 def test_smtp_notifier_scrubs_all_secret_encodings(
     monkeypatch: pytest.MonkeyPatch, variant: str
 ) -> None:
     username = "admin@example.com"
     secret = "p'a\"s\\s\t\u00e9!123"
+    if variant == "auth_login_b64_unpadded":
+        secret = "pw12345"  # 7 bytes -> base64 ends with '=='
+    elif variant == "auth_plain_b64_unpadded":
+        username = "u@e.co"
+        secret = "pw1234"  # \x00u@e.co\x00pw1234 = 14 bytes -> base64 ends with '=='
     utf8 = secret.encode("utf-8")
 
     if variant == "raw":
@@ -686,10 +723,22 @@ def test_smtp_notifier_scrubs_all_secret_encodings(
     elif variant == "auth_login_b64":
         leaked = base64.b64encode(utf8).decode("ascii")
         exc = smtplib.SMTPAuthenticationError(535, f"echo {leaked}".encode("ascii"))
+    elif variant == "auth_login_b64_unpadded":
+        padded = base64.b64encode(utf8).decode("ascii")
+        assert padded.endswith("=")
+        leaked = padded.rstrip("=")
+        exc = smtplib.SMTPAuthenticationError(535, f"echo {leaked}".encode("ascii"))
     elif variant == "auth_plain_b64":
         token = base64.b64encode(
             b"\x00" + username.encode("utf-8") + b"\x00" + utf8
         ).decode("ascii")
+        exc = smtplib.SMTPAuthenticationError(535, f"echo {token}".encode("ascii"))
+    elif variant == "auth_plain_b64_unpadded":
+        padded = base64.b64encode(
+            b"\x00" + username.encode("utf-8") + b"\x00" + utf8
+        ).decode("ascii")
+        assert padded.endswith("=")
+        token = padded.rstrip("=")
         exc = smtplib.SMTPAuthenticationError(535, f"echo {token}".encode("ascii"))
     else:
         raise AssertionError(f"Unhandled variant: {variant}")
@@ -708,11 +757,14 @@ def test_smtp_notifier_scrubs_all_secret_encodings(
     assert msg.isascii()
     assert "***REDACTED***" in msg
     assert secret not in msg
-    assert base64.b64encode(secret.encode("utf-8")).decode("ascii") not in msg
+    login_b64 = base64.b64encode(secret.encode("utf-8")).decode("ascii")
+    assert login_b64 not in msg
+    assert login_b64.rstrip("=") not in msg
     plain_b64 = base64.b64encode(
         b"\x00" + username.encode("utf-8") + b"\x00" + secret.encode("utf-8")
     ).decode("ascii")
     assert plain_b64 not in msg
+    assert plain_b64.rstrip("=") not in msg
     assert "p'a" not in msg
     assert "\\xc3\\xa9" not in msg
 

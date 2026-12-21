@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from ipaddress import IPv4Address
 import socket
-from typing import Final
 
+from ip_detector._validation import sanitize_hostname as _sanitize_hostname
 from ip_detector.detector import IpProvider
 from ip_detector.exceptions import IpDetectionError, StateError
 from ip_detector.notifiers.base import NotificationEvent, Notifier
@@ -16,9 +16,6 @@ from ip_detector.state import IpState, StateStore
 
 HostnameFn = Callable[[], str]
 ClockFn = Callable[[], datetime]
-
-_UNKNOWN_HOSTNAME: Final[str] = "unknown-host"
-_MAX_HOSTNAME_CHARS: Final[int] = 255
 
 
 @dataclass(frozen=True)
@@ -29,16 +26,6 @@ class CheckResult:
     current_ip: IPv4Address
     changed: bool
     notified: bool
-
-
-def _sanitize_hostname(value: object) -> str:
-    """Sanitize a hostname to bounded printable 7-bit ASCII."""
-    if not isinstance(value, str):
-        return _UNKNOWN_HOSTNAME
-    cleaned = "".join(ch for ch in value if 0x20 <= ord(ch) <= 0x7E).strip()
-    if len(cleaned) > _MAX_HOSTNAME_CHARS:
-        cleaned = cleaned[:_MAX_HOSTNAME_CHARS].rstrip()
-    return cleaned if cleaned else _UNKNOWN_HOSTNAME
 
 
 def _format_utc_timestamp(now: datetime) -> str:

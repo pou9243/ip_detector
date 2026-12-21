@@ -11,10 +11,15 @@ import json
 import os
 from pathlib import Path
 import secrets
-import shlex
 import stat
 from typing import Any, Final, Protocol
 
+from ip_detector._validation import (
+    chmod_hint as _chmod_hint,
+    errno_suffix as _errno_suffix,
+    has_control_or_line_sep as _has_control_or_line_sep,
+    safe_label as _safe_label,
+)
 from ip_detector.exceptions import StateError
 
 STATE_SCHEMA_VERSION: Final[int] = 1
@@ -28,15 +33,11 @@ DEFAULT_MOCK_UPDATED_AT: Final[str] = "1970-01-01T00:00:00Z"
 
 _MAX_ERROR_DETAIL_CHARS: Final[int] = 160
 _MAX_TMP_ATTEMPTS: Final[int] = 16
-_UNICODE_LINE_SEPARATORS: Final[frozenset[str]] = frozenset({"\u2028", "\u2029"})
 _FSYNC_IGNORED_ERRNOS: Final[frozenset[int]] = frozenset(
     {
         err
         for err in (
             errno.EINVAL,
-            errno.EBADF,
-            errno.EROFS,
-            errno.EACCES,
             getattr(errno, "ENOTSUP", None),
             getattr(errno, "EOPNOTSUPP", None),
         )
@@ -65,39 +66,9 @@ class StateStore(Protocol):
         ...
 
 
-def _has_control_or_line_sep(value: str) -> bool:
-    """Return True if value contains ASCII control chars or Unicode line separators."""
-    return any(
-        ord(ch) < 0x20 or ord(ch) == 0x7F or ch in _UNICODE_LINE_SEPARATORS
-        for ch in value
-    )
-
-
-def _safe_label(text: str, *, max_len: int | None = None) -> str:
-    """Format text as printable 7-bit ASCII, optionally bounded in length."""
-    if max_len is not None and len(text) > max_len:
-        text = f"{text[:max_len]}..."
-    if text.isascii() and text.isprintable():
-        return text
-    return ascii(text)
-
-
 def _safe_path_label(path: Path) -> str:
     """Format a filesystem path safely as printable 7-bit ASCII."""
     return _safe_label(str(path))
-
-
-def _chmod_hint(path: Path, mode_str: str) -> str:
-    """Build a pure 7-bit ASCII chmod remediation hint for path."""
-    raw = str(path)
-    if raw.isascii() and raw.isprintable():
-        return f"chmod {mode_str} {shlex.quote(raw)}"
-    return f"chmod {mode_str} <path>"
-
-
-def _errno_suffix(exc: OSError) -> str:
-    """Return a formatted errno suffix when present on an OSError."""
-    return f" (errno {exc.errno})" if exc.errno is not None else ""
 
 
 def _expand_state_path(path: Path | str) -> Path:
@@ -125,7 +96,11 @@ def _expand_state_path(path: Path | str) -> Path:
             "Expanded state file path contains forbidden control characters: "
             f"{_safe_label(expanded_str)}"
         )
-    if not expanded.name or expanded.name in {".", ".."}:
+    if (
+        not expanded.name
+        or expanded.name in {".", ".."}
+        or os.path.basename(raw) in {".", ".."}
+    ):
         raise StateError(
             f"State path must name a file, not a directory: {_safe_path_label(expanded)}"
         )
@@ -233,6 +208,10 @@ def _parse_state_bytes(raw_bytes: bytes, *, path: Path) -> IpState:
         raise StateError(
             f"State file contains invalid JSON ({label}): {detail}"
         ) from exc
+    except RecursionError:
+        raise StateError(
+            f"State file nesting exceeds recursion limit: {label}"
+        ) from None
 
     if not isinstance(parsed, dict):
         raise StateError(f"State file root must be a JSON object: {label}")
@@ -287,6 +266,11 @@ def _check_parent_dir_if_exists(parent: Path) -> bool:
     if not stat.S_ISDIR(st.st_mode):
         raise StateError(f"State parent path must be a directory: {label}")
 
+    expected_uid = os.geteuid()
+    if st.st_uid != expected_uid:
+        raise StateError(
+            f"State directory must be owned by current user (uid {expected_uid}): {label}"
+        )
     mode = stat.S_IMODE(st.st_mode)
     if (mode & 0o077) != 0:
         raise StateError(
@@ -328,8 +312,13 @@ def _ensure_parent_dir(parent: Path) -> None:
         if not stat.S_ISDIR(st.st_mode):
             raise StateError(f"State parent path must be a directory: {label}")
 
-        # Allow preexisting 0755 ancestors above parent, but enforce 0700 on parent itself.
+        # Allow preexisting 0755 ancestors above parent, but enforce owner/0700 on parent itself.
         if current == parent:
+            expected_uid = os.geteuid()
+            if st.st_uid != expected_uid:
+                raise StateError(
+                    f"State directory must be owned by current user (uid {expected_uid}): {label}"
+                )
             mode = stat.S_IMODE(st.st_mode)
             if (mode & 0o077) != 0:
                 raise StateError(
@@ -363,6 +352,11 @@ def _ensure_parent_dir(parent: Path) -> None:
             if created:
                 os.fchmod(dir_fd, STATE_DIR_MODE)
             elif segment == parent:
+                expected_uid = os.geteuid()
+                if st.st_uid != expected_uid:
+                    raise StateError(
+                        f"State directory must be owned by current user (uid {expected_uid}): {seg_label}"
+                    )
                 mode = stat.S_IMODE(st.st_mode)
                 if (mode & 0o077) != 0:
                     raise StateError(
@@ -394,11 +388,19 @@ def _fsync_directory(parent: Path) -> None:
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
     dir_fd = -1
     try:
-        dir_fd = os.open(parent, flags)
-        os.fsync(dir_fd)
+        try:
+            dir_fd = os.open(parent, flags)
+        except OSError as exc:
+            if exc.errno == errno.EACCES:
+                return
+            raise
+        try:
+            os.fsync(dir_fd)
+        except OSError as exc:
+            if exc.errno in _FSYNC_IGNORED_ERRNOS:
+                return
+            raise
     except OSError as exc:
-        if exc.errno in _FSYNC_IGNORED_ERRNOS:
-            return
         raise StateError(
             f"Failed to sync state directory: {_safe_path_label(parent)}"
             f"{_errno_suffix(exc)}"
@@ -471,6 +473,11 @@ class JsonFileStateStore:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 raise StateError(f"State path must be a regular file: {label}")
+            expected_uid = os.geteuid()
+            if st.st_uid != expected_uid:
+                raise StateError(
+                    f"State file must be owned by current user (uid {expected_uid}): {label}"
+                )
             mode = stat.S_IMODE(st.st_mode)
             if (mode & 0o077) != 0:
                 raise StateError(

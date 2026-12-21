@@ -7,6 +7,7 @@ from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
+import socket
 import stat
 from typing import Any
 
@@ -31,6 +32,15 @@ TEST_IP_1 = IPv4Address("203.0.113.10")
 TEST_IP_2 = IPv4Address("198.51.100.5")
 TEST_IP_3 = IPv4Address("192.0.2.1")
 VALID_TS = "2026-12-21T05:00:00Z"
+
+
+@pytest.fixture(autouse=True)
+def _forbid_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _blocked(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("Real network calls are forbidden in unit tests.")
+
+    monkeypatch.setattr(socket, "create_connection", _blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", _blocked)
 
 
 def _assert_pure_ascii_error(exc: BaseException) -> str:
@@ -450,26 +460,163 @@ def test_fsync_directory_ignores_einval_and_raises_on_eio(
 ) -> None:
     parent = _make_private_dir(tmp_path / "dir-fsync")
     real_fsync = os.fsync
+    real_open = os.open
 
-    def einval_on_dir(fd: int) -> None:
-        if stat.S_ISDIR(os.fstat(fd).st_mode):
-            raise OSError(errno.EINVAL, "Invalid argument")
-        real_fsync(fd)
+    allowed_fsync_errnos = [errno.EINVAL]
+    for opt_name in ("ENOTSUP", "EOPNOTSUPP"):
+        opt_val = getattr(errno, opt_name, None)
+        if opt_val is not None:
+            allowed_fsync_errnos.append(opt_val)
 
-    monkeypatch.setattr(os, "fsync", einval_on_dir)
-    state_mod._fsync_directory(parent)
+    for ignored_errno in allowed_fsync_errnos:
+        def _ignored_on_dir(fd: int, _err: int = ignored_errno) -> None:
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(_err, "unsupported")
+            real_fsync(fd)
 
-    def eio_on_dir(fd: int) -> None:
-        if stat.S_ISDIR(os.fstat(fd).st_mode):
-            raise OSError(errno.EIO, "I/O error")
-        real_fsync(fd)
-
-    monkeypatch.setattr(os, "fsync", eio_on_dir)
-    with pytest.raises(StateError) as exc_info:
+        monkeypatch.setattr(os, "fsync", _ignored_on_dir)
         state_mod._fsync_directory(parent)
 
-    msg = _assert_pure_ascii_error(exc_info.value)
-    assert f"errno {errno.EIO}" in msg
+    for fatal_errno in (errno.EIO, errno.EBADF, errno.EROFS, errno.EACCES):
+        def _fatal_on_dir(fd: int, _err: int = fatal_errno) -> None:
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(_err, "fatal fsync error")
+            real_fsync(fd)
+
+        monkeypatch.setattr(os, "fsync", _fatal_on_dir)
+        with pytest.raises(StateError) as exc_info:
+            state_mod._fsync_directory(parent)
+        msg = _assert_pure_ascii_error(exc_info.value)
+        assert f"errno {fatal_errno}" in msg
+
+    monkeypatch.setattr(os, "fsync", real_fsync)
+
+    # Execute-only directory: EACCES specifically on os.open() is ignored.
+    def _eacces_on_open(path: str | os.PathLike[str], flags: int, *args: Any) -> int:
+        if Path(path) == parent:
+            raise OSError(errno.EACCES, "Permission denied")
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(os, "open", _eacces_on_open)
+    state_mod._fsync_directory(parent)
+
+    # Non-EACCES error on os.open() raises StateError.
+    def _einval_on_open(path: str | os.PathLike[str], flags: int, *args: Any) -> int:
+        if Path(path) == parent:
+            raise OSError(errno.EINVAL, "Invalid argument")
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(os, "open", _einval_on_open)
+    with pytest.raises(StateError) as open_exc:
+        state_mod._fsync_directory(parent)
+    msg = _assert_pure_ascii_error(open_exc.value)
+    assert f"errno {errno.EINVAL}" in msg
+
+
+def test_parse_state_bytes_handles_recursion_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _recurse(*_args: Any, **_kwargs: Any) -> Any:
+        raise RecursionError("deeply nested")
+
+    monkeypatch.setattr(state_mod.json, "loads", _recurse)
+    with pytest.raises(StateError, match="recursion limit") as exc_info:
+        state_mod._parse_state_bytes(b"{}", path=tmp_path / "state.json")
+    assert exc_info.value.__cause__ is None
+    _assert_pure_ascii_error(exc_info.value)
+
+
+def test_state_ownership_checks_reject_wrong_uid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wrong_uid = os.getuid() + 1000
+    parent = _make_private_dir(tmp_path / "owned-state")
+    state_path = _write_state_file(parent / "state.json", _valid_payload())
+    store = JsonFileStateStore(state_path)
+
+    # 1. Existing parent directory wrong uid on load() and save().
+    monkeypatch.setattr(state_mod.os, "geteuid", lambda: wrong_uid)
+    with pytest.raises(StateError, match="owned by current user") as load_dir_exc:
+        store.load()
+    _assert_pure_ascii_error(load_dir_exc.value)
+
+    with pytest.raises(StateError, match="owned by current user") as save_dir_exc:
+        store.save(IpState(last_ip=TEST_IP_1, updated_at=VALID_TS))
+    _assert_pure_ascii_error(save_dir_exc.value)
+
+    # 2. Existing parent dir ok uid, state file wrong uid on load().
+    real_fstat = os.fstat
+
+    def _fstat_wrong_uid_on_file(fd: int) -> os.stat_result:
+        st = real_fstat(fd)
+        if stat.S_ISREG(st.st_mode):
+            return os.stat_result(
+                (
+                    st.st_mode,
+                    st.st_ino,
+                    st.st_dev,
+                    st.st_nlink,
+                    wrong_uid,
+                    st.st_gid,
+                    st.st_size,
+                    st.st_atime,
+                    st.st_mtime,
+                    st.st_ctime,
+                )
+            )
+        return st
+
+    monkeypatch.setattr(state_mod.os, "geteuid", os.getuid)
+    monkeypatch.setattr(state_mod.os, "fstat", _fstat_wrong_uid_on_file)
+    with pytest.raises(StateError, match="owned by current user") as load_file_exc:
+        store.load()
+    _assert_pure_ascii_error(load_file_exc.value)
+
+    # 3. Raced parent directory creation (FileExistsError branch) with wrong uid.
+    raced_parent = tmp_path / "raced-uid"
+    real_lstat = os.lstat
+    real_mkdir = os.mkdir
+    simulated_enoent = True
+
+    def _racing_lstat(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> os.stat_result:
+        nonlocal simulated_enoent
+        if Path(path) == raced_parent and simulated_enoent:
+            simulated_enoent = False
+            raise FileNotFoundError(errno.ENOENT, "missing", str(path))
+        return real_lstat(path, *args, **kwargs)
+
+    def _racing_mkdir(path: str | os.PathLike[str], mode: int = 0o777) -> None:
+        if Path(path) == raced_parent:
+            real_mkdir(path, STATE_DIR_MODE)
+            raise FileExistsError(errno.EEXIST, "exists", str(path))
+        real_mkdir(path, mode)
+
+    def _fstat_wrong_uid_on_dir(fd: int) -> os.stat_result:
+        st = real_fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            return os.stat_result(
+                (
+                    st.st_mode,
+                    st.st_ino,
+                    st.st_dev,
+                    st.st_nlink,
+                    wrong_uid,
+                    st.st_gid,
+                    st.st_size,
+                    st.st_atime,
+                    st.st_mtime,
+                    st.st_ctime,
+                )
+            )
+        return st
+
+    monkeypatch.setattr(state_mod.os, "lstat", _racing_lstat)
+    monkeypatch.setattr(state_mod.os, "mkdir", _racing_mkdir)
+    monkeypatch.setattr(state_mod.os, "fstat", _fstat_wrong_uid_on_dir)
+    raced_store = JsonFileStateStore(raced_parent / "state.json")
+    with pytest.raises(StateError, match="owned by current user") as raced_exc:
+        raced_store.save(IpState(last_ip=TEST_IP_1, updated_at=VALID_TS))
+    _assert_pure_ascii_error(raced_exc.value)
 
 
 def test_ensure_parent_dir_handles_mkdir_race_and_checks_mode(

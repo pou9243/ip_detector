@@ -6,11 +6,15 @@ from dataclasses import dataclass
 from ipaddress import IPv4Address
 from typing import Final, Protocol
 
+from ip_detector._validation import (
+    MAX_HOSTNAME_CHARS as _MAX_HOSTNAME_CHARS,
+    UNKNOWN_HOSTNAME as _UNKNOWN_HOSTNAME,
+    sanitize_ascii_field as _sanitize_ascii_field,
+    sanitize_hostname as _sanitize_hostname,
+)
 from ip_detector.exceptions import NotificationError
 
-_UNKNOWN_HOSTNAME: Final[str] = "unknown-host"
 _UNKNOWN_TIMESTAMP: Final[str] = "unknown-time"
-_MAX_HOSTNAME_CHARS: Final[int] = 255
 _MAX_TIMESTAMP_CHARS: Final[int] = 64
 _MAX_SUBJECT_PREFIX_CHARS: Final[int] = 128
 
@@ -49,25 +53,6 @@ def _validate_event(event: NotificationEvent) -> None:
         raise NotificationError(
             "Notification event previous_ip must be an IPv4Address or None."
         )
-
-
-def _sanitize_ascii_field(
-    value: object, *, fallback: str, max_len: int
-) -> str:
-    """Keep printable 7-bit ASCII (0x20-0x7E), trim spaces, and bound length."""
-    if not isinstance(value, str):
-        return fallback
-    cleaned = "".join(ch for ch in value if 0x20 <= ord(ch) <= 0x7E).strip()
-    if len(cleaned) > max_len:
-        cleaned = cleaned[:max_len].rstrip()
-    return cleaned if cleaned else fallback
-
-
-def _sanitize_hostname(value: object) -> str:
-    """Sanitize a hostname field to bounded printable 7-bit ASCII."""
-    return _sanitize_ascii_field(
-        value, fallback=_UNKNOWN_HOSTNAME, max_len=_MAX_HOSTNAME_CHARS
-    )
 
 
 def _sanitize_timestamp(value: object) -> str:

@@ -1,11 +1,18 @@
+# Rootless systemd --user timer template for ip-detector.
+# Install to ~/.config/systemd/user/ip-detector.timer, then run:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ip-detector.timer
+# For headless servers (no active login session), also enable linger:
+#   loginctl enable-linger "$USER"
+
 [Unit]
 Description=Run ip-detector periodically (rootless user timer)
 
 [Timer]
+Unit=ip-detector.service
 OnBootSec=2min
 OnUnitActiveSec=10min
 RandomizedDelaySec=30s
-Persistent=true
 
 [Install]
 WantedBy=timers.target

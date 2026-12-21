@@ -1,14 +1,30 @@
+# Rootless systemd --user oneshot service template for ip-detector.
+# Install to ~/.config/systemd/user/ip-detector.service and enable the companion
+# timer instead of this service directly:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ip-detector.timer
+#
+# Note: network-online.target is intentionally omitted because system-bus
+# network targets do not reliably synchronize in systemd --user namespaces.
+# Early-boot network unavailability is handled safely by OnBootSec=2min in
+# ip-detector.timer and non-mutating Exit 4 retry on the next timer tick.
+#
+# Note: PrivateTmp=yes is intentionally omitted because mount-namespace
+# directives frequently fail with status=226/NAMESPACE under unprivileged
+# systemd --user managers on EL9/hardened hosts, and ip-detector never uses /tmp.
+
 [Unit]
 Description=Check public IPv4 address and notify administrator on change
 
 [Service]
 Type=oneshot
-# Adjust PYTHONPATH and paths to match your local checkout location.
-Environment=PYTHONPATH=%h/antigravity/ip_detector/src
+# Adjust PYTHONPATH and Python binary path to match your local checkout.
+Environment=PYTHONPATH=%h/ip_detector/src
+# Optional 0600 env file containing IP_DETECTOR_SMTP_PASSWORD=...
+# Per systemd.exec(5), double-quote values containing spaces, #, ;, quotes,
+# or backslashes, escaping literal \ and ".
 EnvironmentFile=-%h/.config/ip-detector/secrets.env
 ExecStart=/usr/bin/python3.12 -m ip_detector --config %h/.config/ip-detector/config.toml
 UMask=0077
 NoNewPrivileges=yes
-
-[Install]
-WantedBy=default.target
+SyslogIdentifier=ip-detector

@@ -11,6 +11,12 @@ from email.message import EmailMessage
 from email.utils import formatdate
 from typing import Final
 
+from ip_detector._validation import (
+    FORBIDDEN_PASSWORD_CHARS as _FORBIDDEN_PASSWORD_CHARS,
+    UNICODE_LINE_SEPARATORS as _UNICODE_LINE_SEPARATORS,
+    has_control_or_line_sep as _has_control_or_line_sep,
+    is_valid_email_addr as _is_valid_email_addr,
+)
 from ip_detector.config import (
     ALLOWED_SMTP_SECURITY,
     MAX_PORT,
@@ -28,48 +34,15 @@ from ip_detector.notifiers.base import (
 
 _REDACTED: Final[str] = "***REDACTED***"
 _MAX_ERROR_DETAIL_CHARS: Final[int] = 240
-_UNICODE_LINE_SEPARATORS: Final[frozenset[str]] = frozenset({"\u2028", "\u2029"})
-_FORBIDDEN_EMAIL_CHARS: Final[frozenset[str]] = frozenset(
-    {",", "<", ">", ";", '"', "\\"}
-)
-_FORBIDDEN_PASSWORD_CHARS: Final[frozenset[str]] = frozenset({"\r", "\n", "\x00"})
-
-
-def _has_control_or_line_sep(value: str) -> bool:
-    """Return True if value contains ASCII control chars or Unicode line separators."""
-    return any(
-        ord(ch) < 0x20 or ord(ch) == 0x7F or ch in _UNICODE_LINE_SEPARATORS
-        for ch in value
-    )
 
 
 def _validate_email_addr(value: object, *, field_name: str) -> None:
-    """Validate a bare local@domain email address matching config.py rules."""
-    message = (
-        f"Invalid SMTP {field_name}: must be a bare local@domain email address "
-        "without whitespace or control characters."
-    )
-    if (
-        not isinstance(value, str)
-        or not value
-        or _has_control_or_line_sep(value)
-        or any(ch.isspace() for ch in value)
-        or any(ch in _FORBIDDEN_EMAIL_CHARS for ch in value)
-    ):
-        raise NotificationError(message)
-    parts = value.split("@")
-    if len(parts) != 2:
-        raise NotificationError(message)
-    local, domain = parts
-    if (
-        not local
-        or not domain
-        or "." not in domain
-        or domain.startswith(".")
-        or domain.endswith(".")
-        or ".." in domain
-    ):
-        raise NotificationError(message)
+    """Validate a bare ASCII local@domain email address matching config.py rules."""
+    if not _is_valid_email_addr(value):
+        raise NotificationError(
+            f"Invalid SMTP {field_name}: must be a bare ASCII local@domain "
+            "email address without whitespace or control characters."
+        )
 
 
 def _validate_smtp_config(config: SmtpConfig) -> float:
@@ -229,7 +202,11 @@ def _build_redaction_pattern(
     candidates.add(bytes_hex.replace("'", "\\'"))
     candidates.add(bytes_hex.replace('"', '\\"'))
 
-    candidates.add(base64.b64encode(utf8_bytes).decode("ascii"))
+    login_b64 = base64.b64encode(utf8_bytes).decode("ascii")
+    candidates.add(login_b64)
+    unpadded_login = login_b64.rstrip("=")
+    if len(unpadded_login) >= 4:
+        candidates.add(unpadded_login)
     if username:
         auth_plain = (
             b"\x00"
@@ -237,7 +214,11 @@ def _build_redaction_pattern(
             + b"\x00"
             + utf8_bytes
         )
-        candidates.add(base64.b64encode(auth_plain).decode("ascii"))
+        plain_b64 = base64.b64encode(auth_plain).decode("ascii")
+        candidates.add(plain_b64)
+        unpadded_plain = plain_b64.rstrip("=")
+        if len(unpadded_plain) >= 4:
+            candidates.add(unpadded_plain)
 
     ordered = sorted((item for item in candidates if item), key=len, reverse=True)
     return re.compile("|".join(re.escape(item) for item in ordered))
@@ -331,6 +312,7 @@ class SmtpNotifier:
             smtplib.SMTPException,
             ssl.SSLError,
             TimeoutError,
+            EOFError,
             OSError,
             ValueError,
         ) as exc:
