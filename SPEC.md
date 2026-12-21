@@ -13,10 +13,10 @@
 ### Planned Milestones (`v0.1.0`)
 
 #### M2: Exception Hierarchy, Configuration Loader, Validation & Secret Permission Safeguards
-- [ ] Finalize the custom exception hierarchy in `src/ip_detector/exceptions.py` (`IpDetectorError`, `ConfigError`, `IpDetectionError`, `NotificationError`, `StateError`) mapping deterministically to CLI exit codes `3`–`6`.
-- [ ] Implement TOML configuration loading (`tomllib`), path expansion (`~`), default values, environment-variable SMTP password resolution (`password_env`), `[notifier.smtp].timeout_seconds`, and strict schema validation in `src/ip_detector/config.py` (rejecting unknown keys/sections, `bool` traps, `NaN`/`Inf`, control/CRLF/Unicode line-separator characters, and invalid bare email addresses; protecting `SmtpConfig.password` with `field(repr=False)`).
-- [ ] Enforce `0600` (regular non-symlink file via `O_RDONLY | O_NOFOLLOW` + `fstat`, `(mode & 0o077) == 0`) permission checks on loaded config files.
-- [ ] Add comprehensive offline unit tests in `tests/test_config.py` covering valid configs, unknown keys, `bool`/`NaN` traps, env-var secret resolution & conflict checks, email/header sanitization, `repr(SmtpConfig)` redaction, symlink/insecure file permission rejection, and dry-run optional-password mode.
+- [x] Finalize the custom exception hierarchy in `src/ip_detector/exceptions.py` (`IpDetectorError`, `ConfigError`, `IpDetectionError`, `NotificationError`, `StateError`) mapping deterministically to CLI exit codes `3`–`6`.
+- [x] Implement TOML configuration loading (`tomllib`), path expansion (`~`), default values, environment-variable SMTP password resolution (`password_env`), `[notifier.smtp].timeout_seconds`, and strict schema validation in `src/ip_detector/config.py` (rejecting unknown keys/sections, `bool` traps, `NaN`/`Inf`, control/CRLF/Unicode line-separator characters, and invalid bare email addresses; protecting `SmtpConfig.password` with `field(repr=False)`).
+- [x] Enforce `0600` (regular non-symlink file via `O_RDONLY | O_NOFOLLOW` + `fstat`, `(mode & 0o077) == 0`) permission checks on loaded config files.
+- [x] Add comprehensive offline unit tests in `tests/test_config.py` covering valid configs, unknown keys, `bool`/`NaN` traps, env-var secret resolution & conflict checks, email/header sanitization, `repr(SmtpConfig)` redaction, symlink/insecure file permission rejection, and dry-run optional-password mode.
 - **Completion Criteria:** All config unit tests pass via `PYTHONPATH=src python3.12 -m pytest -v` with independent `reviewer` approval.
 
 #### M3: Multi-Provider IPv4 Detection & Strict Address Validation
