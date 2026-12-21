@@ -26,8 +26,8 @@
 - **Completion Criteria:** All detector unit tests pass offline with zero real network calls and independent `reviewer` approval.
 
 #### M4: Atomic `0600` JSON State Persistence
-- [ ] Implement `JsonFileStateStore`, `ReadOnlyStateStore` (non-mutating wrapper for `--dry-run` / `backend = "dry_run"`), and `InMemoryStateStore` in `src/ip_detector/state.py` with `0700` parent directory creation/verification, `os.lstat()` + `O_RDONLY | O_NOFOLLOW` + `os.fstat()` symlink/dangling-symlink rejection on load, atomic temp-file writes (`O_CREAT | O_EXCL | O_NOFOLLOW`, `fchmod(0o600)`, `fsync`, `os.replace`), and strict schema validation (rejecting `bool` for `version`, validating `last_ip` IPv4 and ISO-8601 `updated_at`).
-- [ ] Add offline unit tests in `tests/test_state.py` covering missing state (first run), read/write round-trip, `0600`/`0700` permission enforcement, atomic replacement, symlink and dangling-symlink rejection, `bool` version trap, invalid `updated_at`, and corrupted JSON raising `StateError`.
+- [x] Implement `JsonFileStateStore`, `ReadOnlyStateStore` (non-mutating wrapper for `--dry-run` / `backend = "dry_run"`), and `InMemoryStateStore` in `src/ip_detector/state.py` with `0700` parent directory creation/verification, `os.lstat()` + `O_RDONLY | O_NOFOLLOW` + `os.fstat()` symlink/dangling-symlink rejection on load, atomic temp-file writes (`O_CREAT | O_EXCL | O_NOFOLLOW`, `fchmod(0o600)`, `fsync`, `os.replace`), and strict schema validation (rejecting `bool` for `version`, validating `last_ip` IPv4 and ISO-8601 `updated_at`).
+- [x] Add offline unit tests in `tests/test_state.py` covering missing state (first run), read/write round-trip, `0600`/`0700` permission enforcement, atomic replacement, symlink and dangling-symlink rejection, `bool` version trap, invalid `updated_at`, and corrupted JSON raising `StateError`.
 - **Completion Criteria:** All state store unit tests pass in isolated `tmp_path` directories with independent `reviewer` approval.
 
 #### M5: Pluggable Notifiers — `DryRunNotifier` & Email/SMTP (`STARTTLS`/`SMTPS`)
