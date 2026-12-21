@@ -12,16 +12,6 @@
 
 ### Planned Milestones (`v0.1.0`)
 
-#### M6: Core Change-Detection & Retry Orchestration
-- [x] Implement `IpMonitorService.run_once()` in `src/ip_detector/service.py` covering: first run (`previous_ip is None` -> notify -> persist -> `CheckResult(changed=True, notified=True)`), unchanged IP (no notify -> no state overwrite -> `CheckResult(changed=False, notified=False)`), changed IP (notify -> persist -> `CheckResult(changed=True, notified=True)`), lookup failure (`IpDetectionError`, no notify, state preserved), notification failure (`NotificationError`, state preserved so next run automatically retries), and `hostname` control-character sanitization.
-- [x] Add offline unit tests in `tests/test_service.py` covering every state transition, `CheckResult` field values, `hostname` sanitization, and failure/retry invariant.
-- **Completion Criteria:** All service orchestration unit tests pass offline with independent `reviewer` approval.
-
-#### M7: CLI Entrypoint, Safe Dry-Run Injection, Stream Separation & Exit Codes
-- [x] Implement `src/ip_detector/cli.py` and `src/ip_detector/__main__.py` wiring config loading, `--dry-run`, `--mock-ip`, `--mock-prev-ip`, `--config`, exit codes (`0`–`6`), stream separation (`stdout` vs. `stderr`), `backend = "dry_run"` non-mutating behavior, and all 4 `(--config) x (--mock-ip)` `--dry-run` combinations (rejecting `--mock-ip`/`--mock-prev-ip` without `--dry-run` with Exit `2`; zero-config offline dry-run ignoring host config/state).
-- [x] Add offline CLI unit and integration tests in `tests/test_cli.py` (including subprocess `python3.12 -m ip_detector --dry-run --mock-ip ...` verification and all exit code mappings).
-- **Completion Criteria:** Full `pytest` suite and `AGENTS.md` CLI dry-run verification command pass with zero real network calls or host modifications and independent `reviewer` approval.
-
 #### M8: Rootless `systemd --user` Deployment, Security Audit, Documentation & `v0.1.0` Finalization
 - [ ] Finalize and validate `deploy/systemd/ip-detector.service`, `deploy/systemd/ip-detector.timer`, and `config.example.toml`, and author end-user `README.md` (setup, `0600` config/secrets, `systemd --user` enablement without `PrivateTmp`/`network-online.target` pitfalls, `loginctl enable-linger`, SMTP port 587/465 notes, `--dry-run` testing, exit codes).
 - [ ] Conduct an independent `auditor` pass across the entire codebase (zero IP/secret leakage, `0700`/`0600` permissions, `O_NOFOLLOW` symlink safety, `AF_INET` enforcement, dry-run isolation, `SPEC.md` compliance) and resolve all `P0`/`P1`/`P2` findings.
@@ -53,6 +43,14 @@
 ### M5: Pluggable Notifiers — `DryRunNotifier` & Email/SMTP (`STARTTLS`/`SMTPS`) *(Completed)*
 - [x] Implemented `DryRunNotifier` in `src/ip_detector/notifiers/dry_run.py` (recording events, pure 7-bit ASCII `[DRY-RUN]` output, zero network I/O) and `SmtpNotifier` in `src/ip_detector/notifiers/smtp.py` supporting `starttls` and `smtps` over verified TLS (`ssl.create_default_context()`), `config.timeout_seconds`, `with` context managers, no `set_debuglevel`, sanitized RFC-compliant `EmailMessage` initial vs. change templates, and full password scrubbing (`***REDACTED***`, `from None`) in `NotificationError`.
 - [x] Added offline unit tests in `tests/test_notifiers.py` mocking `smtplib.SMTP` and `smtplib.SMTP_SSL`; verified with `pytest` (502 passed) and independent `reviewer` PASS (`4c780b9`).
+
+### M6: Core Change-Detection & Retry Orchestration *(Completed)*
+- [x] Implemented `IpMonitorService.run_once()` in `src/ip_detector/service.py` covering first run (`previous_ip is None` -> notify -> persist -> `CheckResult(changed=True, notified=True)`), unchanged IP (no notify -> no state overwrite -> `CheckResult(changed=False, notified=False)`), changed IP (notify -> persist -> `CheckResult(changed=True, notified=True)`), lookup failure (`IpDetectionError`, no notify, state preserved), state load failure (`StateError`), notification failure (`NotificationError`, state preserved for automatic retry), canonical UTC ISO-8601 timestamps, injectable call-time `hostname_fn`/`clock` hooks, and 7-bit ASCII `hostname` control-character sanitization.
+- [x] Added 58 offline unit and collaborator-integration tests in `tests/test_service.py`; verified with `pytest` (560 passed) and independent `reviewer` PASS (`e302128`).
+
+### M7: CLI Entrypoint, Safe Dry-Run Injection, Stream Separation & Exit Codes *(Completed)*
+- [x] Implemented `src/ip_detector/cli.py`, `src/ip_detector/__main__.py`, and additive `warn_stream` support in `src/ip_detector/config.py`, wiring `--config`, `--dry-run`, `--mock-ip`, `--mock-prev-ip`, `allow_abbrev=False`, dry-run guards (Exit `2`), `SPEC.md §5.3` 6-row mode/dependency wiring (including zero-config Row 3 isolation, `os.lstat()` dangling-symlink rejection in Row 4, and non-mutating `backend = "dry_run"`), pure 7-bit ASCII `stdout`/`stderr` separation, and deterministic exit codes `0`–`6` with secret-safe Exit `1`.
+- [x] Added 48 offline unit and subprocess integration tests in `tests/test_cli.py`; verified full `pytest` suite (608 passed) and `AGENTS.md` CLI `--dry-run` smoke command with zero real network calls or host modifications and independent `reviewer` PASS (`e2b18e2`).
 
 ## 4. Finalized Architecture & Foundational Design Spec
 
