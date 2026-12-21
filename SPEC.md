@@ -7,33 +7,10 @@
 ## 2. Current Milestone (`v0.1.0` — Initial IPv4 Detection & Email/SMTP Notification) [Locked Until Milestone Completion: Agents MUST NOT Modify Milestone Goals]
 > **Scope Lock Policy:** Agents MUST NOT modify, weaken, or remove the goals or completion criteria of any active or planned milestone below prior to milestone completion without explicit user approval. Agents may only update task checkboxes upon verified completion.
 
-- **Current Release Baseline:** None (`M1` completed; skeleton package verified with `pytest`).
-- **Active Milestone:** `M2` — Exception Hierarchy, Configuration Loader, Validation & Secret Permission Safeguards.
+- **Current Release Baseline:** None (`M1`–`M5` completed; 502 offline unit tests verified with `pytest` and independent `reviewer` approval).
+- **Active Milestone:** `M6` — Core Change-Detection & Retry Orchestration.
 
 ### Planned Milestones (`v0.1.0`)
-
-#### M2: Exception Hierarchy, Configuration Loader, Validation & Secret Permission Safeguards
-- [x] Finalize the custom exception hierarchy in `src/ip_detector/exceptions.py` (`IpDetectorError`, `ConfigError`, `IpDetectionError`, `NotificationError`, `StateError`) mapping deterministically to CLI exit codes `3`–`6`.
-- [x] Implement TOML configuration loading (`tomllib`), path expansion (`~`), default values, environment-variable SMTP password resolution (`password_env`), `[notifier.smtp].timeout_seconds`, and strict schema validation in `src/ip_detector/config.py` (rejecting unknown keys/sections, `bool` traps, `NaN`/`Inf`, control/CRLF/Unicode line-separator characters, and invalid bare email addresses; protecting `SmtpConfig.password` with `field(repr=False)`).
-- [x] Enforce `0600` (regular non-symlink file via `O_RDONLY | O_NOFOLLOW` + `fstat`, `(mode & 0o077) == 0`) permission checks on loaded config files.
-- [x] Add comprehensive offline unit tests in `tests/test_config.py` covering valid configs, unknown keys, `bool`/`NaN` traps, env-var secret resolution & conflict checks, email/header sanitization, `repr(SmtpConfig)` redaction, symlink/insecure file permission rejection, and dry-run optional-password mode.
-- **Completion Criteria:** All config unit tests pass via `PYTHONPATH=src python3.12 -m pytest -v` with independent `reviewer` approval.
-
-#### M3: Multi-Provider IPv4 Detection & Strict Address Validation
-- [x] Implement `HttpsEchoIpProvider` in `src/ip_detector/detector.py` with sequential fallback across configured HTTPS IPv4 echo providers, `socket.AF_INET`-only transport resolution/connection (preserving TLS SNI and certificate hostname verification), HTTP `3xx` redirect rejection, per-request timeout, strict response body size limit (read `257` bytes and reject `> 256` bytes without silent truncation), and strict global IPv4 validation (`IPv4Address`, `is_global`, excluding private/loopback/link-local/multicast/reserved/CGNAT/HTML responses).
-- [x] Implement mock/test-net IPv4 validation helper for `--mock-ip` / `--mock-prev-ip` that explicitly permits RFC 5737 TEST-NET addresses (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) while preserving strict global-only validation in production mode.
-- [x] Add offline unit tests in `tests/test_detector.py` mocking `urllib.request`/opener calls (success, fallback after timeout/HTTP error/redirect/oversized body/invalid body, `AF_INET` enforcement, all-providers-failed raising `IpDetectionError`, non-global/CGNAT rejection, RFC 5737 boundary).
-- **Completion Criteria:** All detector unit tests pass offline with zero real network calls and independent `reviewer` approval.
-
-#### M4: Atomic `0600` JSON State Persistence
-- [x] Implement `JsonFileStateStore`, `ReadOnlyStateStore` (non-mutating wrapper for `--dry-run` / `backend = "dry_run"`), and `InMemoryStateStore` in `src/ip_detector/state.py` with `0700` parent directory creation/verification, `os.lstat()` + `O_RDONLY | O_NOFOLLOW` + `os.fstat()` symlink/dangling-symlink rejection on load, atomic temp-file writes (`O_CREAT | O_EXCL | O_NOFOLLOW`, `fchmod(0o600)`, `fsync`, `os.replace`), and strict schema validation (rejecting `bool` for `version`, validating `last_ip` IPv4 and ISO-8601 `updated_at`).
-- [x] Add offline unit tests in `tests/test_state.py` covering missing state (first run), read/write round-trip, `0600`/`0700` permission enforcement, atomic replacement, symlink and dangling-symlink rejection, `bool` version trap, invalid `updated_at`, and corrupted JSON raising `StateError`.
-- **Completion Criteria:** All state store unit tests pass in isolated `tmp_path` directories with independent `reviewer` approval.
-
-#### M5: Pluggable Notifiers — `DryRunNotifier` & Email/SMTP (`STARTTLS`/`SMTPS`)
-- [x] Implement `DryRunNotifier` in `src/ip_detector/notifiers/dry_run.py` (recording events and formatting safe, secret-redacted 7-bit ASCII output with zero network I/O) and `SmtpNotifier` in `src/ip_detector/notifiers/smtp.py` supporting `starttls` (port 587) and `smtps` (port 465) with verified TLS (`ssl.create_default_context()`), `config.timeout_seconds`, `with` context managers, no `set_debuglevel`, sanitized `EmailMessage` construction, distinct initial-run vs. IP-change templates, and full password scrubbing in wrapped `NotificationError` exceptions.
-- [x] Add offline unit tests in `tests/test_notifiers.py` mocking `smtplib.SMTP` and `smtplib.SMTP_SSL` to verify STARTTLS/SMTPS handshakes, timeout forwarding, authentication, email headers/body, failure propagation, and zero secret leakage in exceptions/logs.
-- **Completion Criteria:** All notifier unit tests pass offline with zero real SMTP connections and independent `reviewer` approval.
 
 #### M6: Core Change-Detection & Retry Orchestration
 - [ ] Implement `IpMonitorService.run_once()` in `src/ip_detector/service.py` covering: first run (`previous_ip is None` -> notify -> persist -> `CheckResult(changed=True, notified=True)`), unchanged IP (no notify -> no state overwrite -> `CheckResult(changed=False, notified=False)`), changed IP (notify -> persist -> `CheckResult(changed=True, notified=True)`), lookup failure (`IpDetectionError`, no notify, state preserved), notification failure (`NotificationError`, state preserved so next run automatically retries), and `hostname` control-character sanitization.
@@ -57,6 +34,25 @@
 - [x] **Decided Tech Stack:** Python 3.12 standard library only at runtime (`urllib.request`, `ipaddress`, `smtplib`, `tomllib`, `json`, `argparse`, `email`, `ssl`) with `pytest` (`python3.12 -m pytest`) for offline testing.
 - [x] **Decided Scope & Channels:** IPv4-only multi-provider HTTPS echo with sequential fallback; Email/SMTP (`STARTTLS`/`SMTPS`) as primary notification backend behind a pluggable `Notifier` interface + `DryRunNotifier`; first-run notification enabled; rootless `systemd --user` scheduling without `sudo`.
 - [x] **Created Skeleton Directory Structure:** `src/ip_detector/`, `tests/test_skeleton.py`, `deploy/systemd/`, `config.example.toml`, and `.gitignore`; updated `AGENTS.md` `[Project Status]` and verified skeleton importability via `PYTHONPATH=src python3.12 -m pytest -v`.
+
+### M2: Exception Hierarchy, Configuration Loader, Validation & Secret Permission Safeguards *(Completed)*
+- [x] Finalized the custom exception hierarchy in `src/ip_detector/exceptions.py` (`IpDetectorError`, `ConfigError`, `IpDetectionError`, `NotificationError`, `StateError`) with exit code constants and `exit_code_for()` mapping deterministically to CLI exit codes `3`–`6`.
+- [x] Implemented TOML configuration loading (`tomllib`), lazy `~` expansion, defaults (`default_config()`), `password_env` resolution & dry-run `require_secrets=False` warnings, `[notifier.smtp].timeout_seconds`, and strict schema validation in `src/ip_detector/config.py` (rejecting unknown keys/sections, `bool` traps, `NaN`/`Inf`, control/CRLF/Unicode line-separator characters, and invalid bare email addresses; protecting `SmtpConfig.password` with `field(repr=False)`).
+- [x] Enforced `0600` regular non-symlink file checks (`O_RDONLY | O_NOFOLLOW | O_NONBLOCK` + `fstat`, `(mode & 0o077) == 0`) on loaded config files.
+- [x] Added comprehensive offline unit tests in `tests/test_config.py`; verified with `pytest` and independent `reviewer` PASS (`9cd72ee`).
+
+### M3: Multi-Provider IPv4 Detection & Strict Address Validation *(Completed)*
+- [x] Implemented `HttpsEchoIpProvider` and `StaticIpProvider` in `src/ip_detector/detector.py` with sequential fallback, `socket.AF_INET`-only DNS/connect preserving TLS SNI and `ssl.create_default_context()` verification, isolated `OpenerDirector` without `ProxyHandler`, HTTP `3xx` redirect rejection, per-request timeout, `257`-byte bounded read (`> 256` rejected), and strict global IPv4 validation (excluding CGNAT `100.64.0.0/10`, private, loopback, link-local, multicast, reserved, unspecified, TEST-NET, IPv6, and HTML).
+- [x] Implemented `validate_public_ipv4()` and `validate_mock_ipv4()` permitting RFC 5737 TEST-NET ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`) in mock mode while keeping production global-only.
+- [x] Added offline unit tests in `tests/test_detector.py` with zero real network calls; verified with `pytest` and independent `reviewer` PASS (`b2d038d`).
+
+### M4: Atomic `0600` JSON State Persistence *(Completed)*
+- [x] Implemented `JsonFileStateStore`, `ReadOnlyStateStore`, and `InMemoryStateStore` in `src/ip_detector/state.py` with `0700` parent directory creation/verification, `os.lstat()` + `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` + `os.fstat()` symlink/dangling-symlink rejection on load, atomic temp-file writes (`O_CREAT | O_EXCL | O_NOFOLLOW`, `fchmod(0o600)`, `fsync`, `os.replace`, temp cleanup), and strict JSON schema validation (`version == 1` rejecting `bool`, valid `IPv4Address`, ISO-8601 `updated_at`).
+- [x] Added isolated `tmp_path` offline unit tests in `tests/test_state.py`; verified with `pytest` and independent `reviewer` PASS (`e12623b`).
+
+### M5: Pluggable Notifiers — `DryRunNotifier` & Email/SMTP (`STARTTLS`/`SMTPS`) *(Completed)*
+- [x] Implemented `DryRunNotifier` in `src/ip_detector/notifiers/dry_run.py` (recording events, pure 7-bit ASCII `[DRY-RUN]` output, zero network I/O) and `SmtpNotifier` in `src/ip_detector/notifiers/smtp.py` supporting `starttls` and `smtps` over verified TLS (`ssl.create_default_context()`), `config.timeout_seconds`, `with` context managers, no `set_debuglevel`, sanitized RFC-compliant `EmailMessage` initial vs. change templates, and full password scrubbing (`***REDACTED***`, `from None`) in `NotificationError`.
+- [x] Added offline unit tests in `tests/test_notifiers.py` mocking `smtplib.SMTP` and `smtplib.SMTP_SSL`; verified with `pytest` (502 passed) and independent `reviewer` PASS (`4c780b9`).
 
 ## 4. Finalized Architecture & Foundational Design Spec
 
