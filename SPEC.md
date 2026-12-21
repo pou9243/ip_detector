@@ -7,16 +7,11 @@
 ## 2. Current Milestone (`v0.1.0` — Initial IPv4 Detection & Email/SMTP Notification) [Locked Until Milestone Completion: Agents MUST NOT Modify Milestone Goals]
 > **Scope Lock Policy:** Agents MUST NOT modify, weaken, or remove the goals or completion criteria of any active or planned milestone below prior to milestone completion without explicit user approval. Agents may only update task checkboxes upon verified completion.
 
-- **Current Release Baseline:** None (`M1`–`M7` completed; 608 offline unit and CLI integration tests verified with `pytest` and independent `reviewer` approval).
-- **Active Milestone:** `M8` — Rootless `systemd --user` Deployment, Security Audit, Documentation & `v0.1.0` Finalization.
+- **Current Release Baseline:** `v0.1.0` ready (`M1`–`M8` completed; 658 offline unit, deployment, and CLI integration tests verified with `pytest`, independent `auditor` pass with zero open `P0`/`P1`/`P2` findings, and independent `reviewer` PASS).
+- **Active Milestone:** None (`v0.1.0` milestones `M1`–`M8` completed).
 
 ### Planned Milestones (`v0.1.0`)
-
-#### M8: Rootless `systemd --user` Deployment, Security Audit, Documentation & `v0.1.0` Finalization
-- [ ] Finalize and validate `deploy/systemd/ip-detector.service`, `deploy/systemd/ip-detector.timer`, and `config.example.toml`, and author end-user `README.md` (setup, `0600` config/secrets, `systemd --user` enablement without `PrivateTmp`/`network-online.target` pitfalls, `loginctl enable-linger`, SMTP port 587/465 notes, `--dry-run` testing, exit codes).
-- [ ] Conduct an independent `auditor` pass across the entire codebase (zero IP/secret leakage, `0700`/`0600` permissions, `O_NOFOLLOW` symlink safety, `AF_INET` enforcement, dry-run isolation, `SPEC.md` compliance) and resolve all `P0`/`P1`/`P2` findings.
-- [ ] Verify 100% offline test pass rate (`PYTHONPATH=src python3.12 -m pytest -v`) and CLI dry-run smoke checks with host untouched and independent `reviewer` PASS.
-- **Completion Criteria:** Zero open `P0`/`P1`/`P2` audit findings, complete English documentation, and 100% passing offline test suite.
+- *(None — all `v0.1.0` milestones completed.)*
 
 ## 3. Completed Milestones
 
@@ -52,6 +47,11 @@
 - [x] Implemented `src/ip_detector/cli.py`, `src/ip_detector/__main__.py`, and additive `warn_stream` support in `src/ip_detector/config.py`, wiring `--config`, `--dry-run`, `--mock-ip`, `--mock-prev-ip`, `allow_abbrev=False`, dry-run guards (Exit `2`), `SPEC.md §5.3` 6-row mode/dependency wiring (including zero-config Row 3 isolation, `os.lstat()` dangling-symlink rejection in Row 4, and non-mutating `backend = "dry_run"`), pure 7-bit ASCII `stdout`/`stderr` separation, and deterministic exit codes `0`–`6` with secret-safe Exit `1`.
 - [x] Added 48 offline unit and subprocess integration tests in `tests/test_cli.py`; verified full `pytest` suite (608 passed) and `AGENTS.md` CLI `--dry-run` smoke command with zero real network calls or host modifications and independent `reviewer` PASS (`e2b18e2`).
 
+### M8: Rootless `systemd --user` Deployment, Security Audit, Documentation & `v0.1.0` Finalization *(Completed)*
+- [x] Finalized and validated `deploy/systemd/ip-detector.service`, `deploy/systemd/ip-detector.timer`, and `config.example.toml`, added deployment validation tests in `tests/test_deploy.py`, and authored end-user `README.md` (setup, `0600` config/`secrets.env`, `systemd --user` enablement without `PrivateTmp`/`network-online.target` pitfalls, `loginctl enable-linger`, SMTP port 587/465 notes, `--dry-run` testing, exit codes `0`–`6`).
+- [x] Conducted an independent `auditor` pass across the entire codebase (zero IP/secret leakage, `0700`/`0600` permissions, `O_NOFOLLOW` symlink safety, `AF_INET` enforcement, dry-run isolation, `SPEC.md` compliance), consolidated shared validation helpers in `src/ip_detector/_validation.py`, and resolved all `P0`/`P1`/`P2` findings with regression tests.
+- [x] Verified 100% offline test pass rate (`PYTHONPATH=src python3.12 -m pytest -v`: 658 passed) and CLI `--dry-run` smoke checks with host `~/.config/ip-detector` and `~/.local/state/ip-detector` untouched and independent `reviewer` PASS.
+
 ## 4. Finalized Architecture & Foundational Design Spec
 
 ### 4.1 Directory Structure
@@ -70,6 +70,7 @@ ip_detector/
 │   └── ip_detector/
 │       ├── __init__.py                # Package version metadata
 │       ├── __main__.py                # python3.12 -m ip_detector entrypoint
+│       ├── _validation.py             # Shared internal validation & ASCII sanitization helpers
 │       ├── exceptions.py              # IpDetectorError hierarchy (Exit 3-6 mapping)
 │       ├── cli.py                     # CLI argument parsing, dry-run guards, exit codes
 │       ├── config.py                  # TOML config loading, validation, 0600 checks
@@ -88,7 +89,8 @@ ip_detector/
     ├── test_state.py                  # M4: Atomic 0600 JSON state store tests
     ├── test_notifiers.py              # M5: DryRunNotifier & mocked SmtpNotifier tests
     ├── test_service.py                # M6: First-run, unchanged, changed, failure/retry tests
-    └── test_cli.py                    # M7: CLI flags, dry-run guards, streams & exit code tests
+    ├── test_cli.py                    # M7: CLI flags, dry-run guards, streams & exit code tests
+    └── test_deploy.py                 # M8: systemd --user unit & config.example.toml tests
 ```
 
 ### 4.2 Architecture, Exception Hierarchy & Host Safety Boundaries
@@ -127,8 +129,8 @@ ip_detector/
     - `timeout_seconds`: finite `int`/`float` (not `bool`), `0.5 <= timeout_seconds <= 60.0` (default `15.0`).
     - `username`: non-empty string without `\r`, `\n`, `\x00`, ASCII control chars (`<0x20`, `0x7f`), or Unicode line separators (`\u2028`, `\u2029`).
     - `password_env` / `password`: exactly one MUST be configured (setting both is rejected as ambiguous with `ConfigError`). `password_env` (recommended, e.g., `IP_DETECTOR_SMTP_PASSWORD`) resolves from `os.environ`. In live mode, the resolved password MUST be present, non-empty, and free of `\r`, `\n`, `\x00`. Under `--dry-run --config <path>`, if `password_env` is unset, `load_config(..., require_secrets=False)` logs a `[WARN]` to `stderr` and substitutes an empty placeholder without failing, while still validating all other SMTP fields.
-    - `from_addr` and each entry in `to_addrs` (non-empty list): bare `local@domain` email address only — MUST reject whitespace, commas `,`, angle brackets `<`/`>`, display names, `\r`, `\n`, `\x00`, ASCII control chars (`<0x20`, `0x7f`), and Unicode line separators (`\u2028`, `\u2029`), and require exactly one `@` with non-empty local part and a domain containing at least one `.` (no leading/trailing `.`).
-    - `subject_prefix`: optional single-line string (default `"[ip-detector]"`), rejecting `\r`, `\n`, `\x00`, ASCII control chars, and `\u2028`/`\u2029`.
+    - `from_addr` and each entry in `to_addrs` (non-empty list): bare ASCII-only `local@domain` email address only — MUST reject non-ASCII chars, whitespace, `(`, `)`, `:`, `;`, `"`, `\`, commas `,`, angle brackets `<`/`>`, display names, `\r`, `\n`, `\x00`, ASCII control chars (`<0x20`, `0x7f`), and Unicode line separators (`\u2028`, `\u2029`), and require exactly one `@` with non-empty local part and a domain containing at least one `.` (no leading/trailing `.`). Apostrophe (`'`) remains permitted in `local` per RFC 5322 `atext`.
+    - `subject_prefix`: optional single-line ASCII string (default `"[ip-detector]"`), rejecting non-ASCII chars, `\r`, `\n`, `\x00`, ASCII control chars, and `\u2028`/`\u2029`.
 - **Credential Exposure Protection:**
   - `SmtpConfig.password` MUST be declared with `field(repr=False)` so default dataclass `repr()` never leaks passwords in tracebacks or debug logs.
   - SMTP passwords MUST NEVER appear in logs, error messages, tracebacks, or `--dry-run` output (always redacted as `***REDACTED***`).
@@ -187,7 +189,7 @@ ip_detector/
   - `Type=oneshot`, `UMask=0077`, `NoNewPrivileges=yes`, optional `EnvironmentFile=-%h/.config/ip-detector/secrets.env` (`0600`) for `IP_DETECTOR_SMTP_PASSWORD`.
   - **`PrivateTmp=yes` is intentionally omitted:** On EL9/hardened Linux hosts, unprivileged `systemd --user` managers commonly fail mount-namespace directives (`status=226/NAMESPACE`), and `ip-detector` never uses `/tmp` (atomic temp files live in `~/.local/state/ip-detector/`).
   - **`network-online.target` is intentionally omitted:** System-bus `network-online.target` does not reliably synchronize inside `systemd --user`'s separate unit namespace; early-boot transient network unavailability is handled safely via `OnBootSec=2min` plus Exit `4` non-mutating automatic retry on the next tick.
-- Timer schedule: `OnBootSec=2min`, `OnUnitActiveSec=10min`, `RandomizedDelaySec=30s`, `Persistent=true`.
+- Timer schedule: `OnBootSec=2min`, `OnUnitActiveSec=10min`, `RandomizedDelaySec=30s` (`OnBootSec=2min` handles post-boot catch-up; `Persistent=true` is omitted as ineffective with `OnUnitActiveSec=`).
 - Headless persistence without `sudo`: user enables the timer with `systemctl --user enable --now ip-detector.timer` and enables lingering with `loginctl enable-linger "$USER"` so the timer continues running without an active login session.
 
 ---
