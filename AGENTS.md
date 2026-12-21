@@ -1,12 +1,13 @@
-# WireGuard Setup Script — AGENTS.md
+# ip detector & notify — AGENTS.md
 
 ## [Immutable Rules: Agents MUST NOT modify or delete this section]
-1. **Project Goal:** Develop a reusable tool that safely and easily automates complex WireGuard server setup and peer management.
+1. **Project Goal:** Develop a tool that can detect current host's ip and notify the administrator if it's changed.
 2. **Security & Safety Boundaries:**
-   - Agents MUST NOT directly modify the real host's `/etc/wireguard`, firewall, or network configuration using `sudo`.
-   - Private key generation and output logic MUST enforce log-leakage prevention and `0600` file permissions.
-   - Firewall configuration code MUST include safeguards that prevent locking out SSH access.
-3. **Testable Design:** All features MUST be written to support both interactive and non-interactive (`--non-interactive` + `--dry-run`) modes.
+   - Agents MUST NOT directly modify the real host's ip configuration, firewall, or network configuration using `sudo`.
+   - ip MUST NOT be exposed to public network or sent to unauthorized users.
+   - Agents MUST NOT directly run the implemented program and send the actual ip information to someone without user consent.
+   - If feature verification / implementation tests are needed, agents MUST use the dry run command to prevent any accidental ip leakage.
+3. **Testable Design:** All features MUST be written to support dry run test.
 4. **AGENTS.md Update Policy:**
    - Agents MAY propose updates ONLY to the `[Project Status]` section below.
    - Updates MUST ONLY be proposed upon completion of a feature milestone and ONLY when a new tech stack decision, directory change, new verification command, or recurring pitfall (OS/firewall issue) arises.
@@ -19,8 +20,7 @@
 ---
 
 ## [Project Status: Agent proposes updates upon milestone completion]
-- **Selected Tech Stack:** Python 3.10+ (standard library-focused, QR output: `qrencode`; EL9 uses AppStream `python3.11`/`3.12`)
-- **Supported Target OS:** Ubuntu 22.04 / 24.04, Debian 12, RHEL 9 / 10, Rocky Linux 9 / 10, AlmaLinux 9 / 10, Oracle Linux 9 / 10, CentOS Stream 9 / 10, Fedora 40+
-- **Core Directory Structure:** `src/wg_setup/`, `tests/{unit,integration,e2e}/`, `pyproject.toml`
-- **Verification Command:** `pytest` (default: unit + mocked integration + E2E harness self-tests; host MUST NOT be modified; `--config-dir` and Mock Runner isolation REQUIRED); opt-in Real-OS E2E via rootless `qemu-kvm` VMs: `python3.12 -m tests.e2e preflight` / `python3.12 -m tests.e2e run --os all` (zero host `sudo` or host mutation)
-- **Known Caveats / Design Decisions:** Zero runtime PyPI dependencies (PEP 668 compliant), `wg0.conf` SSOT, modify active firewalls only (`ufw` -> `firewalld` -> `nftables` -> `iptables`) + detect SSH ports (`ssh.socket`/`sshd.socket`) prior to applying rules, conservative `dnf`/EPEL policy (no silent third-party repo enablement), SELinux best-effort `restorecon`, real-OS E2E uses unprivileged rootless `qemu-kvm` 2-VM isolation (zero host bridges/`sudo`; minimal Rocky 9 cloud images omit `firewalld`/`nftables` and require EPEL for `qrencode`)
+- **Selected Tech Stack:** TBD
+- **Core Directory Structure:** TBD
+- **Verification / Test Command:** TBD
+- **Known Caveats / Design Decisions:** TBD
