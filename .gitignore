@@ -15,3 +15,6 @@ state.json
 .env
 .env.*
 *.env
+
+# Private planning notes
+plans/
