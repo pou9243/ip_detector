@@ -7,8 +7,8 @@
 ## 2. Current Milestone (`v0.1.0` — Initial IPv4 Detection & Email/SMTP Notification) [Locked Until Milestone Completion: Agents MUST NOT Modify Milestone Goals]
 > **Scope Lock Policy:** Agents MUST NOT modify, weaken, or remove the goals or completion criteria of any active or planned milestone below prior to milestone completion without explicit user approval. Agents may only update task checkboxes upon verified completion.
 
-- **Current Release Baseline:** None (`M1`–`M6` completed; 560 offline unit tests verified with `pytest` and independent `reviewer` approval).
-- **Active Milestone:** `M7` — CLI Entrypoint, Safe Dry-Run Injection, Stream Separation & Exit Codes.
+- **Current Release Baseline:** None (`M1`–`M7` completed; 608 offline unit and CLI integration tests verified with `pytest` and independent `reviewer` approval).
+- **Active Milestone:** `M8` — Rootless `systemd --user` Deployment, Security Audit, Documentation & `v0.1.0` Finalization.
 
 ### Planned Milestones (`v0.1.0`)
 
@@ -18,8 +18,8 @@
 - **Completion Criteria:** All service orchestration unit tests pass offline with independent `reviewer` approval.
 
 #### M7: CLI Entrypoint, Safe Dry-Run Injection, Stream Separation & Exit Codes
-- [ ] Implement `src/ip_detector/cli.py` and `src/ip_detector/__main__.py` wiring config loading, `--dry-run`, `--mock-ip`, `--mock-prev-ip`, `--config`, exit codes (`0`–`6`), stream separation (`stdout` vs. `stderr`), `backend = "dry_run"` non-mutating behavior, and all 4 `(--config) x (--mock-ip)` `--dry-run` combinations (rejecting `--mock-ip`/`--mock-prev-ip` without `--dry-run` with Exit `2`; zero-config offline dry-run ignoring host config/state).
-- [ ] Add offline CLI unit and integration tests in `tests/test_cli.py` (including subprocess `python3.12 -m ip_detector --dry-run --mock-ip ...` verification and all exit code mappings).
+- [x] Implement `src/ip_detector/cli.py` and `src/ip_detector/__main__.py` wiring config loading, `--dry-run`, `--mock-ip`, `--mock-prev-ip`, `--config`, exit codes (`0`–`6`), stream separation (`stdout` vs. `stderr`), `backend = "dry_run"` non-mutating behavior, and all 4 `(--config) x (--mock-ip)` `--dry-run` combinations (rejecting `--mock-ip`/`--mock-prev-ip` without `--dry-run` with Exit `2`; zero-config offline dry-run ignoring host config/state).
+- [x] Add offline CLI unit and integration tests in `tests/test_cli.py` (including subprocess `python3.12 -m ip_detector --dry-run --mock-ip ...` verification and all exit code mappings).
 - **Completion Criteria:** Full `pytest` suite and `AGENTS.md` CLI dry-run verification command pass with zero real network calls or host modifications and independent `reviewer` approval.
 
 #### M8: Rootless `systemd --user` Deployment, Security Audit, Documentation & `v0.1.0` Finalization

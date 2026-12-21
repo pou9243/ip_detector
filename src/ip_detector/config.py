@@ -12,7 +12,7 @@ import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TextIO
 from urllib.parse import urlsplit
 
 from ip_detector.exceptions import ConfigError
@@ -366,7 +366,10 @@ def _parse_state(raw: dict[str, Any]) -> StateConfig:
 
 
 def _resolve_smtp_password(
-    table: dict[str, Any], *, require_secrets: bool
+    table: dict[str, Any],
+    *,
+    require_secrets: bool,
+    warn_stream: TextIO | None = None,
 ) -> str:
     """Resolve and validate SMTP password from password_env or inline password."""
     has_password = "password" in table
@@ -394,7 +397,8 @@ def _resolve_smtp_password(
                     f"Environment variable {env_name} for "
                     "[notifier.smtp].password_env is not set."
                 )
-            sys.stderr.write(
+            stream = sys.stderr if warn_stream is None else warn_stream
+            stream.write(
                 f"[WARN] Environment variable {env_name} is not set; "
                 "using empty SMTP password placeholder for dry-run.\n"
             )
@@ -405,7 +409,8 @@ def _resolve_smtp_password(
                     f"Environment variable {env_name} for "
                     "[notifier.smtp].password_env is empty."
                 )
-            sys.stderr.write(
+            stream = sys.stderr if warn_stream is None else warn_stream
+            stream.write(
                 f"[WARN] Environment variable {env_name} is empty; "
                 "using empty SMTP password placeholder for dry-run.\n"
             )
@@ -428,7 +433,10 @@ def _resolve_smtp_password(
 
 
 def _parse_smtp(
-    table: dict[str, Any], *, require_secrets: bool
+    table: dict[str, Any],
+    *,
+    require_secrets: bool,
+    warn_stream: TextIO | None = None,
 ) -> SmtpConfig:
     """Parse and validate the [notifier.smtp] section."""
     _reject_unknown_keys(table, ALLOWED_SMTP_KEYS, "[notifier.smtp]")
@@ -484,7 +492,9 @@ def _parse_smtp(
             "without control characters."
         )
 
-    password = _resolve_smtp_password(table, require_secrets=require_secrets)
+    password = _resolve_smtp_password(
+        table, require_secrets=require_secrets, warn_stream=warn_stream
+    )
 
     if "from_addr" not in table:
         raise ConfigError("Missing required key [notifier.smtp].from_addr.")
@@ -528,7 +538,10 @@ def _parse_smtp(
 
 
 def _parse_notifier(
-    raw: dict[str, Any], *, require_secrets: bool
+    raw: dict[str, Any],
+    *,
+    require_secrets: bool,
+    warn_stream: TextIO | None = None,
 ) -> NotifierConfig:
     """Parse and validate the [notifier] section."""
     if "notifier" not in raw:
@@ -553,7 +566,9 @@ def _parse_notifier(
             "Missing required [notifier.smtp] section for backend 'smtp'."
         )
     smtp_table = _require_table(table, "smtp", "[notifier.smtp]")
-    smtp_cfg = _parse_smtp(smtp_table, require_secrets=require_secrets)
+    smtp_cfg = _parse_smtp(
+        smtp_table, require_secrets=require_secrets, warn_stream=warn_stream
+    )
     return NotifierConfig(backend="smtp", smtp=smtp_cfg)
 
 
@@ -561,6 +576,7 @@ def load_config(
     path: Path | str,
     *,
     require_secrets: bool = True,
+    warn_stream: TextIO | None = None,
 ) -> AppConfig:
     """Load and validate application configuration from a TOML file.
 
@@ -569,9 +585,11 @@ def load_config(
             without resolving symlinks on the target file).
         require_secrets: When False (used by ``--dry-run --config``), an unset
             or empty ``[notifier.smtp].password_env`` emits a ``[WARN]`` line
-            to ``sys.stderr`` and substitutes ``""`` instead of raising
-            ``ConfigError``. All other schema, permission, and inline-password
-            checks remain strict.
+            to ``warn_stream`` (defaulting to ``sys.stderr`` at call time) and
+            substitutes ``""`` instead of raising ``ConfigError``. All other
+            schema, permission, and inline-password checks remain strict.
+        warn_stream: Optional writable text stream receiving ``[WARN]`` lines.
+            When ``None``, ``sys.stderr`` is resolved lazily at call time.
 
     Raises:
         ConfigError: On missing or unreadable file, symlink, non-regular file,
@@ -598,7 +616,9 @@ def load_config(
 
     detector_cfg = _parse_detector(parsed)
     state_cfg = _parse_state(parsed)
-    notifier_cfg = _parse_notifier(parsed, require_secrets=require_secrets)
+    notifier_cfg = _parse_notifier(
+        parsed, require_secrets=require_secrets, warn_stream=warn_stream
+    )
     return AppConfig(
         detector=detector_cfg,
         state=state_cfg,
