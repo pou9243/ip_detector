@@ -31,8 +31,8 @@
 - **Completion Criteria:** All state store unit tests pass in isolated `tmp_path` directories with independent `reviewer` approval.
 
 #### M5: Pluggable Notifiers — `DryRunNotifier` & Email/SMTP (`STARTTLS`/`SMTPS`)
-- [ ] Implement `DryRunNotifier` in `src/ip_detector/notifiers/dry_run.py` (recording events and formatting safe, secret-redacted 7-bit ASCII output with zero network I/O) and `SmtpNotifier` in `src/ip_detector/notifiers/smtp.py` supporting `starttls` (port 587) and `smtps` (port 465) with verified TLS (`ssl.create_default_context()`), `config.timeout_seconds`, `with` context managers, no `set_debuglevel`, sanitized `EmailMessage` construction, distinct initial-run vs. IP-change templates, and full password scrubbing in wrapped `NotificationError` exceptions.
-- [ ] Add offline unit tests in `tests/test_notifiers.py` mocking `smtplib.SMTP` and `smtplib.SMTP_SSL` to verify STARTTLS/SMTPS handshakes, timeout forwarding, authentication, email headers/body, failure propagation, and zero secret leakage in exceptions/logs.
+- [x] Implement `DryRunNotifier` in `src/ip_detector/notifiers/dry_run.py` (recording events and formatting safe, secret-redacted 7-bit ASCII output with zero network I/O) and `SmtpNotifier` in `src/ip_detector/notifiers/smtp.py` supporting `starttls` (port 587) and `smtps` (port 465) with verified TLS (`ssl.create_default_context()`), `config.timeout_seconds`, `with` context managers, no `set_debuglevel`, sanitized `EmailMessage` construction, distinct initial-run vs. IP-change templates, and full password scrubbing in wrapped `NotificationError` exceptions.
+- [x] Add offline unit tests in `tests/test_notifiers.py` mocking `smtplib.SMTP` and `smtplib.SMTP_SSL` to verify STARTTLS/SMTPS handshakes, timeout forwarding, authentication, email headers/body, failure propagation, and zero secret leakage in exceptions/logs.
 - **Completion Criteria:** All notifier unit tests pass offline with zero real SMTP connections and independent `reviewer` approval.
 
 #### M6: Core Change-Detection & Retry Orchestration
